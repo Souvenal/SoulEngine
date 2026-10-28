@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 import Core;
+import Renderer.Raster.GeometryPass;
 import Shader;
 import ShaderCompiler;
 import std;
@@ -65,6 +66,28 @@ TEST_F(RasterShaderCompilationTest, CullingAndSelectionFilterEntriesCompileAndRe
     }
 }
 
+TEST_F(RasterShaderCompilationTest, VertexInputEntryReflectsFourAttributes) {
+    auto Request = VertexInputGeometryPass::BuildPipelineRequest();
+    Request.Shader.IncludeDirs.push_back(EnginePaths::Get().EngineShadersDirPath());
+    auto Result = ShaderCompiler::Get().CompileGraphics(Request.Shader);
+    ASSERT_TRUE(Result.has_value()) << Result.error().ToString();
+    ASSERT_EQ(Result->Reflection.VertexInputs.size(), 4u);
+
+    const std::array<StringView, 4> ExpectedSemantics{"POSITION", "NORMAL", "TANGENT", "TEXCOORD"};
+    const std::array<Uint32, 4>     ExpectedColumns{3, 3, 4, 2};
+    for (std::size_t Index = 0; Index < ExpectedSemantics.size(); ++Index) {
+        const auto& Input = Result->Reflection.VertexInputs[Index];
+        EXPECT_EQ(Input.SemanticName, ExpectedSemantics[Index]);
+        EXPECT_EQ(Input.SemanticIndex, 0u);
+        ASSERT_TRUE(Input.Location.has_value());
+        EXPECT_EQ(*Input.Location, Index);
+        EXPECT_EQ(Input.ValueType.ScalarType, ShaderScalarType::Float32);
+        EXPECT_EQ(Input.ValueType.RowCount, 1u);
+        EXPECT_EQ(Input.ValueType.ColumnCount, ExpectedColumns[Index]);
+    }
+    EXPECT_FALSE(Result->Reflection.FindBinding("g_rasterPulling.geometryTable.records").has_value());
+}
+
 TEST_F(RasterShaderCompilationTest, VertexPullingUsesFixedFunctionIndexAndPullsOnlyAttributes) {
     auto Consumer =
         CompileGraphics(m_TestSourceDir / "Slang" / "VertexPullingLocalIndexConsumer.slang", "vertMain", "fragMain");
@@ -73,14 +96,15 @@ TEST_F(RasterShaderCompilationTest, VertexPullingUsesFixedFunctionIndexAndPullsO
     EXPECT_TRUE(Consumer->Reflection.VertexInputs.empty());
 
     const auto&      ShaderDir = EnginePaths::Get().EngineShadersDirPath();
-    const std::array Paths{
-        ShaderDir / "Raster" / "RasterGeometry.slang",
-        ShaderDir / "Editor" / "SelectionMask.slang",
+    const std::array Programs{
+        std::pair{ShaderDir / "Raster" / "RasterGeometry.slang", "g_rasterPulling.geometryTable.records"},
+        std::pair{ShaderDir / "Editor" / "SelectionMask.slang", "g_selectionMaskDraw.geometryTable.records"},
     };
-    for (const auto& SourcePath : Paths) {
+    for (const auto& [SourcePath, GeometryTablePath] : Programs) {
         auto Result = CompileGraphics(SourcePath, "vertMain", "fragMain");
         ASSERT_TRUE(Result.has_value()) << Result.error().ToString();
         EXPECT_FALSE(Result->Code.empty());
         EXPECT_TRUE(Result->Reflection.VertexInputs.empty());
+        EXPECT_TRUE(Result->Reflection.FindBinding(GeometryTablePath).has_value());
     }
 }
