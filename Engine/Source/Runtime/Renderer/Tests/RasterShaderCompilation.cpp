@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 import Core;
+import Renderer.EditorPasses.SelectionMaskPass;
 import Renderer.Raster.GeometryPass;
 import Shader;
 import ShaderCompiler;
@@ -88,6 +89,32 @@ TEST_F(RasterShaderCompilationTest, VertexInputEntryReflectsFourAttributes) {
     EXPECT_FALSE(Result->Reflection.FindBinding("g_rasterPulling.geometryTable.records").has_value());
 }
 
+TEST_F(RasterShaderCompilationTest, SelectionVertexInputEntryReflectsPositionUvAndSharedDrawResources) {
+    auto Request = VertexInputSelectionMaskPass::BuildPipelineRequest();
+    Request.Shader.IncludeDirs.push_back(EnginePaths::Get().EngineShadersDirPath());
+    auto Result = ShaderCompiler::Get().CompileGraphics(Request.Shader);
+    ASSERT_TRUE(Result.has_value()) << Result.error().ToString();
+    ASSERT_EQ(Result->Reflection.VertexInputs.size(), 2u);
+
+    const std::array<StringView, 2> ExpectedSemantics{"POSITION", "TEXCOORD"};
+    const std::array<Uint32, 2>     ExpectedColumns{3, 2};
+    for (std::size_t Index = 0; Index < ExpectedSemantics.size(); ++Index) {
+        const auto& Input = Result->Reflection.VertexInputs[Index];
+        EXPECT_EQ(Input.SemanticName, ExpectedSemantics[Index]);
+        EXPECT_EQ(Input.SemanticIndex, 0u);
+        ASSERT_TRUE(Input.Location.has_value());
+        EXPECT_EQ(*Input.Location, Index);
+        EXPECT_EQ(Input.ValueType.ScalarType, ShaderScalarType::Float32);
+        EXPECT_EQ(Input.ValueType.RowCount, 1u);
+        EXPECT_EQ(Input.ValueType.ColumnCount, ExpectedColumns[Index]);
+    }
+
+    EXPECT_TRUE(Result->Reflection.FindBinding("g_selectionMaskDraw.instances").has_value());
+    EXPECT_TRUE(Result->Reflection.FindBinding("g_selectionMaskDraw.materials").has_value());
+    EXPECT_TRUE(Result->Reflection.FindBinding("g_selectionMaskFrameView.linearSampler").has_value());
+    EXPECT_FALSE(Result->Reflection.FindBinding("g_selectionMaskPulling.geometryTable.records").has_value());
+}
+
 TEST_F(RasterShaderCompilationTest, VertexPullingUsesFixedFunctionIndexAndPullsOnlyAttributes) {
     auto Consumer =
         CompileGraphics(m_TestSourceDir / "Slang" / "VertexPullingLocalIndexConsumer.slang", "vertMain", "fragMain");
@@ -98,7 +125,7 @@ TEST_F(RasterShaderCompilationTest, VertexPullingUsesFixedFunctionIndexAndPullsO
     const auto&      ShaderDir = EnginePaths::Get().EngineShadersDirPath();
     const std::array Programs{
         std::pair{ShaderDir / "Raster" / "RasterGeometry.slang", "g_rasterPulling.geometryTable.records"},
-        std::pair{ShaderDir / "Editor" / "SelectionMask.slang", "g_selectionMaskDraw.geometryTable.records"},
+        std::pair{ShaderDir / "Editor" / "SelectionMask.slang", "g_selectionMaskPulling.geometryTable.records"},
     };
     for (const auto& [SourcePath, GeometryTablePath] : Programs) {
         auto Result = CompileGraphics(SourcePath, "vertMain", "fragMain");
