@@ -19,6 +19,7 @@ import RHIVulkan.Sampler;
 import RHIVulkan.Semaphore;
 import RHIVulkan.Swapchain;
 import RHIVulkan.Texture;
+import RHIVulkan.Types;
 
 namespace SoulEngine {
 
@@ -142,7 +143,6 @@ auto VulkanDescriptorWriteBatch::AppendTextureWrite(Uint32                Bindin
                                                     const RHITextureView& View) -> void {
     // A remaining-mips request selects the whole view. An explicit count selects the base mip's view.
     const bool IsWholeView = View.Range.MipLevelCount == kRHIRemainingSubresources;
-    const bool IsStorage   = View.Usage == RHITextureUsage::Storage;
     const auto BackBuffer  = Texture.GetProp<BackBufferTextureProp>();
     // Record the selected range and layout alongside the resource and back-buffer view identities.
     InsertWrite(
@@ -158,10 +158,9 @@ auto VulkanDescriptorWriteBatch::AppendTextureWrite(Uint32                Bindin
                     .MipLevelCount    = IsWholeView ? kRHIRemainingSubresources : 1U,
                     .Info =
                         {
-                            .imageView = IsWholeView ? Texture.GetVkImageView()
-                                                     : Texture.GetVkImageView(View.Range.BaseMipLevel),
-                            .imageLayout =
-                                IsStorage ? vk::ImageLayout::eGeneral : vk::ImageLayout::eShaderReadOnlyOptimal,
+                            .imageView   = IsWholeView ? Texture.GetVkImageView()
+                                                       : Texture.GetVkImageView(View.Range.BaseMipLevel),
+                            .imageLayout = ToVkImageLayout(View.Usage, View.Access),
                         },
                 },
         });

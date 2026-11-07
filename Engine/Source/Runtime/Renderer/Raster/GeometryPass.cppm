@@ -110,7 +110,7 @@ export class GeometryPass {
         Commands.SetViewport(
             0.0f, 0.0f, static_cast<Float32>(Target->GetWidth()), static_cast<Float32>(Target->GetHeight()));
         Commands.SetScissorRect(0, 0, Target->GetWidth(), Target->GetHeight());
-        Commands.DrawIndirect(Indirect.Buffer, 0, Params.DrawCount);
+        Commands.DrawIndirect({}, Indirect, Params.DrawCount);
         return Commands;
     }
 };

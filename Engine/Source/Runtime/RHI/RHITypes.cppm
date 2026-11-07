@@ -108,7 +108,25 @@ export struct RHIVertexInputBindingDesc {
     bool operator==(const RHIVertexInputBindingDesc&) const = default;
 };
 
-export inline constexpr Uint32 kMaxVertexBufferBindings = 4;
+export struct RHIIndirectCommand {
+    Uint32 VertexCount   = 0;
+    Uint32 InstanceCount = 0;
+    Uint32 FirstVertex   = 0;
+    Uint32 FirstInstance = 0;
+};
+
+export struct RHIIndexedIndirectCommand {
+    Uint32 IndexCount    = 0;
+    Uint32 InstanceCount = 0;
+    Uint32 FirstIndex    = 0;
+    Int32  VertexOffset  = 0;
+    Uint32 FirstInstance = 0;
+};
+
+static_assert(sizeof(RHIIndirectCommand) == sizeof(Uint32) * 4);
+static_assert(alignof(RHIIndirectCommand) == alignof(Uint32));
+static_assert(sizeof(RHIIndexedIndirectCommand) == sizeof(Uint32) * 5);
+static_assert(alignof(RHIIndexedIndirectCommand) == alignof(Uint32));
 
 export struct RHIVertexInputLayoutDesc {
     std::vector<RHIVertexInputBindingDesc>   Bindings   = {};
@@ -469,6 +487,24 @@ export struct RHITextureView {
     RHITextureUsage     Usage   = RHITextureUsage::None;
     RHISubresourceRange Range   = {};
 
+    /// @brief Constructs a view after validating the ready resource and declared extent.
+    [[nodiscard]] static auto
+    Create(RHIRef<RHITexture> Texture, RHITextureUsage Usage, RHIAccess Access, RHISubresourceRange Range = {})
+        -> std::expected<RHITextureView, ErrorMessage>;
+
+    [[nodiscard]] auto GetTexture() const -> const RHIRef<RHITexture>& {
+        return Texture;
+    }
+    [[nodiscard]] auto GetUsage() const -> RHITextureUsage {
+        return Usage;
+    }
+    [[nodiscard]] auto GetAccess() const -> RHIAccess {
+        return Access;
+    }
+    [[nodiscard]] auto GetRange() const -> const RHISubresourceRange& {
+        return Range;
+    }
+
     /// @brief True when the underlying texture reference is Ready.
     [[nodiscard]] explicit operator bool() const noexcept {
         return static_cast<bool>(Texture);
@@ -482,6 +518,29 @@ export struct RHIBufferView {
     RHIBufferUsage    Usage  = RHIBufferUsage::Unknown;
     Uint64            Offset = 0;
     Uint64            Range  = kRHIWholeBuffer;
+
+    /// @brief Constructs a view after validating the ready resource and declared extent.
+    [[nodiscard]] static auto Create(RHIRef<RHIBuffer> Buffer,
+                                     RHIBufferUsage    Usage,
+                                     RHIAccess         Access,
+                                     Uint64            Offset = 0,
+                                     Uint64 Range = kRHIWholeBuffer) -> std::expected<RHIBufferView, ErrorMessage>;
+
+    [[nodiscard]] auto GetBuffer() const -> const RHIRef<RHIBuffer>& {
+        return Buffer;
+    }
+    [[nodiscard]] auto GetUsage() const -> RHIBufferUsage {
+        return Usage;
+    }
+    [[nodiscard]] auto GetAccess() const -> RHIAccess {
+        return Access;
+    }
+    [[nodiscard]] auto GetOffset() const -> Uint64 {
+        return Offset;
+    }
+    [[nodiscard]] auto GetRange() const -> Uint64 {
+        return Range;
+    }
 
     /// @brief True when the underlying buffer reference is Ready.
     [[nodiscard]] explicit operator bool() const noexcept {
@@ -555,6 +614,7 @@ export enum class RHISyncStage : Uint32 {
     AllTransfer           = 1 << 8,
     Host                  = 1 << 9,
     AllGraphics           = 1 << 10,
+    VertexInput           = 1 << 11,
 };
 
 /// @brief A dst-only state requirement for one buffer: "the pass needs this

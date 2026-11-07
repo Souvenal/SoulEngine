@@ -261,15 +261,21 @@ RenderGraphBuilder::~RenderGraphBuilder() {
             return std::unexpected(ErrorMessage(
                 Format("RenderGraph: pass '{}' views a buffer handle over a texture entry", m_Passes[I].Name)));
         RHIBufferUsage Allowed = RHIBufferUsage::Unknown;
+        Uint64         Size    = 0;
         if (Resource.IsImported) {
             const auto* Resolved = Prop->Resolved.TryGet();
             if (!Resolved)
                 return {};
             Allowed = Resolved->GetUsage();
+            Size    = Resolved->GetSize();
         } else {
             Live[V.Buffer.Index] = true;
             Allowed              = Prop->Desc.Usage;
+            Size                 = Prop->Desc.SizeBytes;
         }
+        if (V.Offset >= Size || V.Range == 0 || (V.Range != kRHIWholeBuffer && V.Range > Size - V.Offset))
+            return std::unexpected(ErrorMessage(Format(
+                "RenderGraph: pass '{}' views an invalid range of buffer '{}'", m_Passes[I].Name, Resource.Name)));
         if ((static_cast<Uint32>(V.Usage) & ~static_cast<Uint32>(Allowed)) != 0)
             return std::unexpected(
                 ErrorMessage(Format("RenderGraph: pass '{}' touches buffer '{}' in a way its creation usage does "

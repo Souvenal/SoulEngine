@@ -3,6 +3,7 @@
 ## Declare resource use in `Parameter`
 
 - Declare every graph resource the pass accesses as an `RGTextureView` or `RGBufferView`, including indirect arguments and buffers read through device addresses.
+- Use an owned vector of views for runtime-sized resource sets. Populate it before `AddPass` so each element participates in graph planning and resolution.
 - Use one `Usage` per view. If a resource serves multiple roles, use a separate view for each role. The resource's creation usage must include every role it serves.
 - Use `Read` to consume existing contents, `Write` to produce contents, and `Read | Write` when an access does both. A color attachment that loads existing contents and blends into them declares `Read | Write`. An attachment that clears and writes declares `Write`.
 - Declare usage, access, and any explicit stage on the `Parameter` field. Supply the resource handle at `AddPass` and select a texture mip range when needed. Within one graph, share the same imported handle across passes that access the same resource.
@@ -21,6 +22,7 @@ RenderGraph uses the first applicable source in this order.
 | Texture `DepthStencil` | `EarlyFragmentTests \| LateFragmentTests` |
 | Texture `TransferSrc` or `TransferDst` | `AllTransfer` |
 | Buffer `Indirect` | `DrawIndirect` |
+| Buffer `Vertex` or `Index` | `VertexInput` |
 | Buffer `TransferSrc` | `AllTransfer` |
 
 Omit the stage when the inferred stage or pass default covers the access. `Sampled` and `Storage` describe the resource's role. In a graphics pass the shader and pipeline determine which stages actually access it. If the inferred or default stage fails to cover a use, explicitly declare a mask that covers it. You can also narrow a correct default when the shader or pipeline makes the scope clear. Review an explicit mask when changing the shader, pipeline, or variants.

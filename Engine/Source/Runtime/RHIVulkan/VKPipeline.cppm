@@ -35,12 +35,21 @@ export [[nodiscard]] auto BuildVulkanSpecializationData(std::span<const RHISpeci
 
 export class VulkanGraphicsPipeline final : public RHIGraphicsPipeline {
   public:
-    explicit VulkanGraphicsPipeline(String Name, VulkanPipelineLayout Layout)
-        : RHIGraphicsPipeline(std::move(Name)), m_Layout(std::move(Layout)) {}
+    explicit VulkanGraphicsPipeline(String                   Name,
+                                    VulkanPipelineLayout     Layout,
+                                    RHIVertexInputLayoutDesc VertexInputLayout)
+        : RHIGraphicsPipeline(std::move(Name)),
+          m_Layout(std::move(Layout)),
+          m_VertexInputLayout(std::move(VertexInputLayout)) {}
 
     [[nodiscard]] auto PrepareBindings(const RHIShaderBindings& Bindings) const
         -> std::expected<VulkanPipelineBindings, ErrorMessage> {
         return m_Layout.PrepareBindings(Bindings);
+    }
+
+    /// @brief Returns the input layout used to validate graphics draw packets.
+    [[nodiscard]] auto GetVertexInputLayout() const -> const RHIVertexInputLayoutDesc& {
+        return m_VertexInputLayout;
     }
 
     ~VulkanGraphicsPipeline() override = default;
@@ -68,6 +77,7 @@ export class VulkanGraphicsPipeline final : public RHIGraphicsPipeline {
 
   private:
     VulkanPipelineLayout   m_Layout;
+    RHIVertexInputLayoutDesc m_VertexInputLayout = {};
     vk::raii::Pipeline     m_VkPipeline   = nullptr;
     std::vector<RHIFormat> m_ColorFormats = {};
     RHIFormat              m_DepthFormat  = RHIFormat::Unknown;
