@@ -37,11 +37,20 @@ export class VulkanGraphicsCmdVisitor final {
 
     auto operator()(const RHIDrawIndirectCmd& Cmd) -> void;
 
+    auto operator()(const RHIDrawIndexedCmd& Cmd) -> void;
+
+    auto operator()(const RHIDrawIndexedIndirectCmd& Cmd) -> void;
+
   private:
     /// @brief Takes ownership of the rendering scope already begun on InBuffer.
-    explicit VulkanGraphicsCmdVisitor(vk::raii::CommandBuffer& InBuffer) : m_Buf(InBuffer) {}
+    VulkanGraphicsCmdVisitor(vk::raii::CommandBuffer& InBuffer, const VulkanGraphicsPipeline& Pipeline)
+        : m_Buf(InBuffer), m_Pipeline(Pipeline) {}
 
-    vk::raii::CommandBuffer&    m_Buf;
+    /// @brief Validates all vertex streams before binding the dense native input list.
+    auto BindVertexBuffers(std::span<const RHIBufferView> VertexBuffers) -> void;
+
+    vk::raii::CommandBuffer&      m_Buf;
+    const VulkanGraphicsPipeline& m_Pipeline;
     std::optional<ErrorMessage> m_Error       = std::nullopt;
     bool                        m_IsRendering = true;
 };

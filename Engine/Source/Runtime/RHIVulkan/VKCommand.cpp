@@ -68,7 +68,10 @@ template <typename TPipeline>
 }
 
 VulkanGraphicsCmdVisitor::VulkanGraphicsCmdVisitor(VulkanGraphicsCmdVisitor&& Other) noexcept
-    : m_Buf(Other.m_Buf), m_Error(std::move(Other.m_Error)), m_IsRendering(std::exchange(Other.m_IsRendering, false)) {}
+    : m_Buf(Other.m_Buf),
+      m_Pipeline(Other.m_Pipeline),
+      m_Error(std::move(Other.m_Error)),
+      m_IsRendering(std::exchange(Other.m_IsRendering, false)) {}
 
 VulkanGraphicsCmdVisitor::~VulkanGraphicsCmdVisitor() {
     if (m_IsRendering)
@@ -159,7 +162,7 @@ auto VulkanGraphicsCmdVisitor::Create(VulkanGraphicsPipeline&       Pipeline,
     // Bind the pipeline before starting the rendering scope owned by the visitor.
     return PrepareAndBindPipeline(Pipeline, Bindings, Buf, vk::PipelineBindPoint::eGraphics)
         .and_then([&]() -> std::expected<void, ErrorMessage> { return BeginRendering(Buf, Pipeline, Attachments); })
-        .transform([&Buf] { return VulkanGraphicsCmdVisitor(Buf); });
+        .transform([&Buf, &Pipeline] { return VulkanGraphicsCmdVisitor(Buf, Pipeline); });
 }
 
 auto VulkanGraphicsCmdVisitor::operator()(const RHISetViewportCmd& Cmd) -> void {
@@ -170,32 +173,181 @@ auto VulkanGraphicsCmdVisitor::operator()(const RHISetScissorCmd& Cmd) -> void {
     m_Buf.setScissor(0, {vk::Rect2D{{Cmd.X, Cmd.Y}, {Cmd.Width, Cmd.Height}}});
 }
 
+auto VulkanGraphicsCmdVisitor::BindVertexBuffers(std::span<const RHIBufferView> VertexBuffers) -> void {
+    const Uint32 MaxVertexInputBindings = VulkanCapability::Get().GetProperties().limits.maxVertexInputBindings;
+    if (VertexBuffers.size() > MaxVertexInputBindings) {
+        m_Error = ErrorMessage(Format(
+            "Draw has {} vertex buffers, exceeding the device limit {}", VertexBuffers.size(), MaxVertexInputBindings));
+        return;
+    }
+    for (const auto& Binding : m_Pipeline.GetVertexInputLayout().Bindings) {
+        if (Binding.Binding >= VertexBuffers.size()) {
+            m_Error = ErrorMessage("Draw is missing a pipeline vertex input binding");
+            return;
+        }
+    }
+    if (VertexBuffers.empty())
+        return;
+
+    std::vector<vk::Buffer>     Handles(VertexBuffers.size());
+    std::vector<vk::DeviceSize> Offsets(VertexBuffers.size());
+    for (std::size_t I = 0; I < VertexBuffers.size(); ++I) {
+        const auto& View     = VertexBuffers[I];
+        const auto* Resource = View.GetBuffer().TryGet();
+        if (!Resource || View.GetUsage() != RHIBufferUsage::Vertex || View.GetAccess() != RHIAccess::Read ||
+            View.GetOffset() % sizeof(Uint32) != 0 || View.GetOffset() >= Resource->GetSize()) {
+            m_Error = ErrorMessage("Draw has an invalid vertex buffer view");
+            return;
+        }
+        const Uint64 VertexRange =
+            View.GetRange() == kRHIWholeBuffer ? Resource->GetSize() - View.GetOffset() : View.GetRange();
+        if (VertexRange == 0 || VertexRange > Resource->GetSize() - View.GetOffset() ||
+            VertexRange % sizeof(Uint32) != 0) {
+            m_Error = ErrorMessage("Draw vertex buffer view range is invalid");
+            return;
+        }
+        const auto& Vertex = static_cast<const VulkanBuffer&>(*Resource);
+        const auto  Prop   = Vertex.GetProp<TransientBufferProp>();
+        Handles[I]         = Vertex.GetVkBuffer();
+        Offsets[I]         = (Prop ? Prop->get().Allocation.Offset : 0) + View.GetOffset();
+    }
+    m_Buf.bindVertexBuffers(0, Handles, Offsets);
+}
+
 auto VulkanGraphicsCmdVisitor::operator()(const RHIDrawCmd& Cmd) -> void {
-    m_Buf.draw(Cmd.VertexCount, 1, 0, 0);
+    BindVertexBuffers(Cmd.VertexBuffers);
+    if (m_Error)
+        return;
+    m_Buf.draw(Cmd.VertexCount, Cmd.InstanceCount, Cmd.FirstVertex, Cmd.FirstInstance);
+}
+
+auto VulkanGraphicsCmdVisitor::operator()(const RHIDrawIndexedCmd& Cmd) -> void {
+    const auto* IndexBufferPtr = Cmd.IndexBuffer.GetBuffer().TryGet();
+    if (!IndexBufferPtr || Cmd.IndexBuffer.GetUsage() != RHIBufferUsage::Index ||
+        Cmd.IndexBuffer.GetAccess() != RHIAccess::Read) {
+        m_Error = ErrorMessage("Indexed draw requires a ready readable index buffer view");
+        return;
+    }
+    if (Cmd.IndexBuffer.GetOffset() % sizeof(Uint32) != 0 || Cmd.IndexBuffer.GetOffset() > IndexBufferPtr->GetSize()) {
+        m_Error = ErrorMessage("Indexed draw index buffer view offset is invalid");
+        return;
+    }
+    const Uint64 IndexRange = Cmd.IndexBuffer.GetRange() == kRHIWholeBuffer
+                                  ? IndexBufferPtr->GetSize() - Cmd.IndexBuffer.GetOffset()
+                                  : Cmd.IndexBuffer.GetRange();
+    if (IndexRange > IndexBufferPtr->GetSize() - Cmd.IndexBuffer.GetOffset() || IndexRange < sizeof(Uint32)) {
+        m_Error = ErrorMessage("Indexed draw index range is invalid");
+        return;
+    }
+    const Uint64 AvailableIndices = IndexRange / sizeof(Uint32);
+    if (Cmd.FirstIndex > AvailableIndices || Cmd.IndexCount > AvailableIndices - Cmd.FirstIndex) {
+        m_Error = ErrorMessage("Indexed draw index count exceeds its buffer view");
+        return;
+    }
+
+    BindVertexBuffers(Cmd.VertexBuffers);
+    if (m_Error)
+        return;
+    const auto& Index = static_cast<const VulkanBuffer&>(*IndexBufferPtr);
+    const auto  Prop  = Index.GetProp<TransientBufferProp>();
+    m_Buf.bindIndexBuffer(Index.GetVkBuffer(),
+                          (Prop ? Prop->get().Allocation.Offset : 0) + Cmd.IndexBuffer.GetOffset(),
+                          vk::IndexType::eUint32);
+    m_Buf.drawIndexed(Cmd.IndexCount, Cmd.InstanceCount, Cmd.FirstIndex, Cmd.VertexOffset, Cmd.FirstInstance);
 }
 
 auto VulkanGraphicsCmdVisitor::operator()(const RHIDrawIndirectCmd& Cmd) -> void {
-    const auto* StorageBuffer = Cmd.IndirectBuffer.TryGet();
-    if (!StorageBuffer) {
-        m_Error = ErrorMessage("Indirect draw references an invalid transient storage buffer");
+    const auto* Buffer = Cmd.IndirectBuffer.GetBuffer().TryGet();
+    if (!Buffer || Cmd.IndirectBuffer.GetUsage() != RHIBufferUsage::Indirect ||
+        Cmd.IndirectBuffer.GetAccess() != RHIAccess::Read) {
+        m_Error = ErrorMessage("Indirect draw requires a ready readable indirect buffer view");
         return;
     }
-    const auto& Indirect = static_cast<const VulkanBuffer&>(*StorageBuffer);
-    if (Cmd.Offset > Indirect.GetSize() || Cmd.Stride < sizeof(Uint32) * 4 ||
-        Cmd.DrawCount > (Indirect.GetSize() - Cmd.Offset) / Cmd.Stride) {
-        m_Error = ErrorMessage("Indirect draw range exceeds its transient buffer");
+    if (Cmd.DrawCount == 0 || Cmd.DrawCount > VulkanCapability::Get().GetProperties().limits.maxDrawIndirectCount) {
+        m_Error = ErrorMessage("Indirect draw count is outside the Vulkan supported range");
         return;
     }
-    if (Cmd.DrawCount > VulkanCapability::Get().GetProperties().limits.maxDrawIndirectCount) {
-        m_Error = ErrorMessage("Indirect draw count exceeds Vulkan maxDrawIndirectCount");
+    if (Cmd.IndirectBuffer.GetOffset() % alignof(RHIIndirectCommand) != 0 ||
+        Cmd.IndirectBuffer.GetOffset() > Buffer->GetSize()) {
+        m_Error = ErrorMessage("Indirect draw view offset exceeds its buffer");
         return;
     }
-    const auto Prop = Indirect.GetProp<TransientBufferProp>();
+    const Uint64 ViewRange = Cmd.IndirectBuffer.GetRange() == kRHIWholeBuffer
+                                 ? Buffer->GetSize() - Cmd.IndirectBuffer.GetOffset()
+                                 : Cmd.IndirectBuffer.GetRange();
+    if (ViewRange > Buffer->GetSize() - Cmd.IndirectBuffer.GetOffset() ||
+        Cmd.DrawCount > ViewRange / sizeof(RHIIndirectCommand)) {
+        m_Error = ErrorMessage("Indirect draw range exceeds its buffer view");
+        return;
+    }
+    const auto& Indirect = static_cast<const VulkanBuffer&>(*Buffer);
+    const auto  Prop     = Indirect.GetProp<TransientBufferProp>();
     if (!Prop) {
         m_Error = ErrorMessage("Indirect draw buffer has no transient state");
         return;
     }
-    m_Buf.drawIndirect(Indirect.GetVkBuffer(), Prop->get().Allocation.Offset + Cmd.Offset, Cmd.DrawCount, Cmd.Stride);
+    BindVertexBuffers(Cmd.VertexBuffers);
+    if (m_Error)
+        return;
+    m_Buf.drawIndirect(Indirect.GetVkBuffer(),
+                       Prop->get().Allocation.Offset + Cmd.IndirectBuffer.GetOffset(),
+                       Cmd.DrawCount,
+                       sizeof(RHIIndirectCommand));
+}
+
+auto VulkanGraphicsCmdVisitor::operator()(const RHIDrawIndexedIndirectCmd& Cmd) -> void {
+    if (Cmd.DrawCount == 0 || Cmd.DrawCount > VulkanCapability::Get().GetProperties().limits.maxDrawIndirectCount) {
+        m_Error = ErrorMessage("Indexed indirect draw has invalid vertex-buffer or draw-count values");
+        return;
+    }
+    const auto* IndirectBufferPtr = Cmd.IndirectBuffer.GetBuffer().TryGet();
+    const auto* IndexBufferPtr    = Cmd.IndexBuffer.GetBuffer().TryGet();
+    if (!IndirectBufferPtr || !IndexBufferPtr || Cmd.IndirectBuffer.GetUsage() != RHIBufferUsage::Indirect ||
+        Cmd.IndexBuffer.GetUsage() != RHIBufferUsage::Index || Cmd.IndirectBuffer.GetAccess() != RHIAccess::Read ||
+        Cmd.IndexBuffer.GetAccess() != RHIAccess::Read) {
+        m_Error = ErrorMessage("Indexed draw requires ready readable indirect and index buffer views");
+        return;
+    }
+    if (Cmd.IndirectBuffer.GetOffset() % alignof(RHIIndexedIndirectCommand) != 0 ||
+        Cmd.IndexBuffer.GetOffset() % sizeof(Uint32) != 0 ||
+        Cmd.IndirectBuffer.GetOffset() > IndirectBufferPtr->GetSize() ||
+        Cmd.IndexBuffer.GetOffset() > IndexBufferPtr->GetSize()) {
+        m_Error = ErrorMessage("Indexed draw buffer view offset is invalid");
+        return;
+    }
+    const Uint64 IndirectRange = Cmd.IndirectBuffer.GetRange() == kRHIWholeBuffer
+                                     ? IndirectBufferPtr->GetSize() - Cmd.IndirectBuffer.GetOffset()
+                                     : Cmd.IndirectBuffer.GetRange();
+    if (IndirectRange > IndirectBufferPtr->GetSize() - Cmd.IndirectBuffer.GetOffset() ||
+        Cmd.DrawCount > IndirectRange / sizeof(RHIIndexedIndirectCommand)) {
+        m_Error = ErrorMessage("Indexed indirect draw range exceeds its buffer view");
+        return;
+    }
+    const Uint64 IndexRange = Cmd.IndexBuffer.GetRange() == kRHIWholeBuffer
+                                  ? IndexBufferPtr->GetSize() - Cmd.IndexBuffer.GetOffset()
+                                  : Cmd.IndexBuffer.GetRange();
+    if (IndexRange > IndexBufferPtr->GetSize() - Cmd.IndexBuffer.GetOffset() || IndexRange < sizeof(Uint32)) {
+        m_Error = ErrorMessage("Indexed draw index range is invalid");
+        return;
+    }
+    const auto& Indirect     = static_cast<const VulkanBuffer&>(*IndirectBufferPtr);
+    const auto  IndirectProp = Indirect.GetProp<TransientBufferProp>();
+    if (!IndirectProp) {
+        m_Error = ErrorMessage("Indexed indirect draw buffer has no transient state");
+        return;
+    }
+    const auto& Index     = static_cast<const VulkanBuffer&>(*IndexBufferPtr);
+    const auto  IndexProp = Index.GetProp<TransientBufferProp>();
+    BindVertexBuffers(Cmd.VertexBuffers);
+    if (m_Error)
+        return;
+    m_Buf.bindIndexBuffer(Index.GetVkBuffer(),
+                          (IndexProp ? IndexProp->get().Allocation.Offset : 0) + Cmd.IndexBuffer.GetOffset(),
+                          vk::IndexType::eUint32);
+    m_Buf.drawIndexedIndirect(Indirect.GetVkBuffer(),
+                              IndirectProp->get().Allocation.Offset + Cmd.IndirectBuffer.GetOffset(),
+                              Cmd.DrawCount,
+                              sizeof(RHIIndexedIndirectCommand));
 }
 
 auto VulkanComputeCmdVisitor::Create(VulkanComputePipeline&   Pipeline,
@@ -325,21 +477,36 @@ auto VulkanTransferCmdVisitor::operator()(const RHIBlitNormalizedCmd& Cmd) -> vo
 }
 
 auto VulkanTransferCmdVisitor::operator()(const RHIReadbackTextureCmd& Cmd) -> void {
-    const auto* SourcePtr = Cmd.Source.TryGet();
+    const auto* SourcePtr = Cmd.Source.GetTexture().TryGet();
     auto*       TargetPtr = Cmd.Target.TryGet();
-    if (!SourcePtr || !TargetPtr) {
-        m_Error = ErrorMessage("Texture-readback references resources that are not ready");
+    if (!SourcePtr || !TargetPtr || Cmd.Source.GetUsage() != RHITextureUsage::TransferSrc ||
+        Cmd.Source.GetAccess() != RHIAccess::Read) {
+        m_Error = ErrorMessage("Texture-readback requires ready resources and a readable transfer-source view");
         return;
     }
-    const auto& Src = static_cast<const VulkanTexture&>(*SourcePtr);
-    auto&       Dst = static_cast<VulkanReadback&>(*TargetPtr);
-    if (Cmd.SrcX + Cmd.SrcWidth > Src.GetWidth() || Cmd.SrcY + Cmd.SrcHeight > Src.GetHeight()) {
-        m_Error = ErrorMessage("Texture-readback source region exceeds the source target");
+    const auto& Src    = static_cast<const VulkanTexture&>(*SourcePtr);
+    auto&       Dst    = static_cast<VulkanReadback&>(*TargetPtr);
+    const auto  Format = Src.GetFormat();
+    if (Format != RHIFormat::R8G8B8A8_UNORM && Format != RHIFormat::B8G8R8A8_UNORM && Format != RHIFormat::R32_SFLOAT &&
+        Format != RHIFormat::R32_UINT) {
+        m_Error = ErrorMessage("Texture readback requires a 32-bit color texel format");
         return;
     }
-    // The picking contract keeps payloads at one 32-bit texel; larger regions must stay within the slot.
-    const Uint64 PayloadBytes = static_cast<Uint64>(Cmd.SrcWidth) * Cmd.SrcHeight * sizeof(Uint32);
-    if (PayloadBytes > Dst.GetSize()) {
+    const Uint32 Mip = Cmd.Source.GetRange().BaseMipLevel;
+    if (Mip >= 32 || Mip >= Src.GetMipLevelCount() ||
+        (Cmd.Source.GetRange().MipLevelCount != 1 &&
+         (Cmd.Source.GetRange().MipLevelCount != kRHIRemainingSubresources || Mip + 1 != Src.GetMipLevelCount()))) {
+        m_Error = ErrorMessage("Texture-readback view must select one valid mip");
+        return;
+    }
+    const Uint32 MipWidth  = (std::max)(Src.GetWidth() >> Mip, 1u);
+    const Uint32 MipHeight = (std::max)(Src.GetHeight() >> Mip, 1u);
+    if (Cmd.SrcWidth == 0 || Cmd.SrcHeight == 0 || Cmd.SrcX > MipWidth || Cmd.SrcY > MipHeight ||
+        Cmd.SrcWidth > MipWidth - Cmd.SrcX || Cmd.SrcHeight > MipHeight - Cmd.SrcY) {
+        m_Error = ErrorMessage("Texture-readback region exceeds the selected mip");
+        return;
+    }
+    if (Cmd.SrcWidth > Dst.GetSize() / sizeof(Uint32) / Cmd.SrcHeight) {
         m_Error = ErrorMessage("Texture-readback payload exceeds the target size");
         return;
     }
@@ -350,7 +517,7 @@ auto VulkanTransferCmdVisitor::operator()(const RHIReadbackTextureCmd& Cmd) -> v
         .bufferRowLength   = 0,
         .bufferImageHeight = 0,
         .imageSubresource  = {.aspectMask     = ToVkImageAspect(Src.GetFormat()),
-                              .mipLevel       = 0,
+                              .mipLevel       = Mip,
                               .baseArrayLayer = 0,
                               .layerCount     = 1},
         .imageOffset       = {static_cast<Int32>(Cmd.SrcX), static_cast<Int32>(Cmd.SrcY), 0},

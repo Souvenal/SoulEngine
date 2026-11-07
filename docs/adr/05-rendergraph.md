@@ -87,6 +87,8 @@ The resource layer beneath the graph had its own fragmentation: usage, lifetime,
 - **Storage-write access widening** — rejected: the declared direction translates faithfully, matching the attachment loadOp rule — a read-modify-writing shader declares `Read | Write`. Depth/stencil attachment coverage stays always-Read|Write as mechanism-inherent load/store semantics, not a guess about shader behavior.
 - **Reflection-derived stage precision at Compile** — rejected: stage planning needs to cover every declared access, including indirect and device-address accesses that shader reflection cannot describe.
 
+**Dynamic view collections.** A pass parameter may own a vector of views for resources whose count is known only at frame construction. Each element participates in dependency planning, usage validation, prologue generation, and resolution. AddPass takes ownership of the parameter and fixes the collection size and storage for compilation. Buffer views can select byte slices, so a draw can retain one indexed-indirect slot in its command packet. Vertex and index uses infer the VertexInput synchronization stage.
+
 ## Consequences
 
 - The graph is the single truth for what each pass touches; the mapping table is the single place where sync precision lives; the backend needs no sync intelligence beyond native-barrier mapping and the two-source tracker discipline.
