@@ -51,11 +51,13 @@ export class GeometryPass {
         RGTextureView<RHITextureUsage::RenderTarget, RHIAccess::Write> EntityId;
         RGTextureView<RHITextureUsage::DepthStencil, RHIAccess::Write> Depth;
         RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>         InstanceBuffer;
-        RGBufferView<RHIBufferUsage::Indirect, RHIAccess::Read>        IndirectBuffer;
+        std::vector<RGBufferView<RHIBufferUsage::Indirect, RHIAccess::Read>> IndirectBuffers = {};
         RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>         GeometryBuffer;
         RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>         MaterialBuffer;
         RGBufferView<RHIBufferUsage::Constant, RHIAccess::Read>        FrameBuffer;
         RGBufferView<RHIBufferUsage::Constant, RHIAccess::Read>        ViewBuffer;
+        std::vector<RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>>  AttributeBuffers   = {};
+        std::vector<RGBufferView<RHIBufferUsage::Index, RHIAccess::Read>>    IndexBuffers       = {};
         RHIRef<RHISampler>                                             LinearSampler      = nullptr;
         RHIRef<RHISampler>                                             AnisotropicSampler = nullptr;
         Uint32                                                         DrawCount          = 0;
@@ -100,17 +102,18 @@ export class GeometryPass {
             return std::unexpected(ErrorMessage("Geometry pass target is not ready"));
         if (!Params.AnisotropicSampler)
             return std::unexpected(ErrorMessage("Geometry pass anisotropic sampler is not ready"));
-        const auto Indirect = Params.IndirectBuffer.ResolvedView();
-        if (Indirect.Buffer.GetState() == RHIRefState::Unknown)
-            return std::unexpected(ErrorMessage("Geometry pass requires an indirect buffer"));
-        if (Params.DrawCount == 0)
-            return std::unexpected(ErrorMessage("Geometry pass draw count is zero"));
+        if (Params.DrawCount == 0 || Params.IndirectBuffers.size() != Params.DrawCount ||
+            Params.IndexBuffers.size() != Params.DrawCount)
+            return std::unexpected(ErrorMessage("Geometry pass requires one index and indirect view per draw slot"));
 
         RHIGraphicsCommandList Commands;
         Commands.SetViewport(
             0.0f, 0.0f, static_cast<Float32>(Target->GetWidth()), static_cast<Float32>(Target->GetHeight()));
         Commands.SetScissorRect(0, 0, Target->GetWidth(), Target->GetHeight());
-        Commands.DrawIndirect({}, Indirect, Params.DrawCount);
+        // Each slot retains the index buffer of its geometry and the corresponding GPU-written command.
+        for (Uint32 Slot = 0; Slot < Params.DrawCount; ++Slot)
+            Commands.DrawIndexedIndirect(
+                {}, Params.IndexBuffers[Slot].ResolvedView(), Params.IndirectBuffers[Slot].ResolvedView());
         return Commands;
     }
 };

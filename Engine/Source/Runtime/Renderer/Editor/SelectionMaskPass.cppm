@@ -39,11 +39,13 @@ export class SelectionMaskPass {
     struct Parameter {
         RGTextureView<RHITextureUsage::RenderTarget, RHIAccess::Write> Mask;
         RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>         SelectedInstances;
-        RGBufferView<RHIBufferUsage::Indirect, RHIAccess::Read>        SelectedIndirect;
+        std::vector<RGBufferView<RHIBufferUsage::Indirect, RHIAccess::Read>> SelectedIndirectBuffers = {};
         RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>         GeometryTable;
         RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>         MaterialTable;
         RGBufferView<RHIBufferUsage::Constant, RHIAccess::Read>        FrameBuffer;
         RGBufferView<RHIBufferUsage::Constant, RHIAccess::Read>        ViewBuffer;
+        std::vector<RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>>  AttributeBuffers = {};
+        std::vector<RGBufferView<RHIBufferUsage::Index, RHIAccess::Read>>    IndexBuffers     = {};
         RHIRef<RHISampler>                                             LinearSampler = nullptr;
         Uint32                                                         DrawCount     = 0;
     };
@@ -73,17 +75,19 @@ export class SelectionMaskPass {
         const auto* Target     = TargetView.Texture.TryGet();
         if (!Target)
             return std::unexpected(ErrorMessage("Selection mask pass target is not ready"));
-        const auto Indirect = Params.SelectedIndirect.ResolvedView();
-        if (Indirect.Buffer.GetState() == RHIRefState::Unknown)
-            return std::unexpected(ErrorMessage("Selection mask pass requires an indirect buffer"));
-        if (Params.DrawCount == 0)
-            return std::unexpected(ErrorMessage("Selection mask pass draw count is zero"));
+        if (Params.DrawCount == 0 || Params.SelectedIndirectBuffers.size() != Params.DrawCount ||
+            Params.IndexBuffers.size() != Params.DrawCount)
+            return std::unexpected(
+                ErrorMessage("Selection mask pass requires one index and indirect view per draw slot"));
 
         RHIGraphicsCommandList Commands;
         Commands.SetViewport(
             0.0f, 0.0f, static_cast<Float32>(Target->GetWidth()), static_cast<Float32>(Target->GetHeight()));
         Commands.SetScissorRect(0, 0, Target->GetWidth(), Target->GetHeight());
-        Commands.DrawIndirect({}, Indirect, Params.DrawCount);
+        // Each slot retains the index buffer of its geometry and the corresponding GPU-written command.
+        for (Uint32 Slot = 0; Slot < Params.DrawCount; ++Slot)
+            Commands.DrawIndexedIndirect(
+                {}, Params.IndexBuffers[Slot].ResolvedView(), Params.SelectedIndirectBuffers[Slot].ResolvedView());
         return Commands;
     }
 };
