@@ -19,13 +19,12 @@ auto PublishPipelineOnRhiThread(RHIRef<PipelineT> PipelineRef,
                                 String            Name,
                                 PipelineDescT     PipelineDesc,
                                 CreateFn&&        Create) -> void {
-    auto Created = std::forward<CreateFn>(Create)(Name, PipelineDesc);
-    if (!Created) {
-        PipelineRef.MarkFailed(Created.error());
-        return;
-    }
-    if (auto Publish = PipelineRef.Publish(std::move(*Created), RHIRefState::Ready); !Publish)
-        PipelineRef.MarkFailed(Publish.error());
+    auto       Created = std::forward<CreateFn>(Create)(Name, PipelineDesc);
+    const auto Publish = [&PipelineRef](RHIRef<PipelineT>&& Source) -> std::expected<void, ErrorMessage> {
+        return PipelineRef.Publish(std::move(Source), RHIRefState::Ready);
+    };
+    if (auto Result = std::move(Created).and_then(Publish); !Result)
+        PipelineRef.MarkFailed(Result.error());
 }
 
 /// Async create (moved from ResourcePipeline; logic equivalent).

@@ -420,22 +420,19 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
     std::vector<ShaderPushConstant>           PushConstants;
     std::vector<ShaderSpecializationConstant> SpecializationConstants;
     const std::array                          EntryPoints{VertexEntryPoint, FragmentEntryPoint};
-    if (auto R =
-            CollectProgramInterface(ProgramLayout, EntryPoints, BindingSets, PushConstants, SpecializationConstants);
-        !R)
-        return std::unexpected(std::move(R.error()));
-
-    auto VertexInputs = ExtractVertexInputs(VertexEntryPoint);
-    if (!VertexInputs)
-        return std::unexpected(VertexInputs.error());
-
-    return ShaderReflection{
-        .BindingSets             = std::move(BindingSets),
-        .PushConstants           = std::move(PushConstants),
-        .VertexInputs            = std::move(*VertexInputs),
-        .SpecializationConstants = std::move(SpecializationConstants),
-        .BindlessSpace           = ExtractBindlessSpace(ProgramLayout),
-    };
+    return CollectProgramInterface(ProgramLayout, EntryPoints, BindingSets, PushConstants, SpecializationConstants)
+        .and_then([VertexEntryPoint]() -> std::expected<std::vector<ShaderVertexInputAttribute>, ErrorMessage> {
+            return ExtractVertexInputs(VertexEntryPoint);
+        })
+        .transform([&](std::vector<ShaderVertexInputAttribute>&& VertexInputs) -> ShaderReflection {
+            return ShaderReflection{
+                .BindingSets             = std::move(BindingSets),
+                .PushConstants           = std::move(PushConstants),
+                .VertexInputs            = std::move(VertexInputs),
+                .SpecializationConstants = std::move(SpecializationConstants),
+                .BindlessSpace           = ExtractBindlessSpace(ProgramLayout),
+            };
+        });
 }
 
 [[nodiscard]] auto BuildComputeShaderReflection(slang::ShaderReflection*     ProgramLayout,
