@@ -52,6 +52,21 @@ auto BindShaderParameters(const vk::raii::CommandBuffer& Buf,
     }
 }
 
+/// @brief Prepare shader bindings before recording the pipeline and its parameters.
+template <typename TPipeline>
+[[nodiscard]] auto PrepareAndBindPipeline(const TPipeline&               Pipeline,
+                                          const RHIShaderBindings&       Bindings,
+                                          const vk::raii::CommandBuffer& Buf,
+                                          vk::PipelineBindPoint BindPoint) -> std::expected<void, ErrorMessage> {
+    return Pipeline.PrepareBindings(Bindings)
+        .transform_error(
+            [](const ErrorMessage& Error) -> ErrorMessage { return Error.Append("Failed to prepare shader bindings"); })
+        .transform([&](const VulkanPipelineBindings& State) -> void {
+            Buf.bindPipeline(BindPoint, Pipeline.Get());
+            BindShaderParameters(Buf, BindPoint, State);
+        });
+}
+
 VulkanGraphicsCmdVisitor::VulkanGraphicsCmdVisitor(VulkanGraphicsCmdVisitor&& Other) noexcept
     : m_Buf(Other.m_Buf), m_Error(std::move(Other.m_Error)), m_IsRendering(std::exchange(Other.m_IsRendering, false)) {}
 
@@ -141,16 +156,10 @@ auto VulkanGraphicsCmdVisitor::Create(VulkanGraphicsPipeline&       Pipeline,
                                       const RHIGraphicsAttachments& Attachments,
                                       vk::raii::CommandBuffer&      Buf)
     -> std::expected<VulkanGraphicsCmdVisitor, ErrorMessage> {
-    auto State = Pipeline.PrepareBindings(Bindings);
-    if (!State)
-        return std::unexpected(State.error().Append("Failed to prepare shader bindings"));
-
     // Bind the pipeline before starting the rendering scope owned by the visitor.
-    Buf.bindPipeline(vk::PipelineBindPoint::eGraphics, Pipeline.Get());
-    BindShaderParameters(Buf, vk::PipelineBindPoint::eGraphics, *State);
-    if (auto Result = BeginRendering(Buf, Pipeline, Attachments); !Result)
-        return std::unexpected(std::move(Result.error()));
-    return VulkanGraphicsCmdVisitor(Buf);
+    return PrepareAndBindPipeline(Pipeline, Bindings, Buf, vk::PipelineBindPoint::eGraphics)
+        .and_then([&]() -> std::expected<void, ErrorMessage> { return BeginRendering(Buf, Pipeline, Attachments); })
+        .transform([&Buf]() -> VulkanGraphicsCmdVisitor { return VulkanGraphicsCmdVisitor(Buf); });
 }
 
 auto VulkanGraphicsCmdVisitor::operator()(const RHISetViewportCmd& Cmd) -> void {
@@ -193,13 +202,8 @@ auto VulkanComputeCmdVisitor::Create(VulkanComputePipeline&   Pipeline,
                                      const RHIShaderBindings& Bindings,
                                      vk::raii::CommandBuffer& Buf)
     -> std::expected<VulkanComputeCmdVisitor, ErrorMessage> {
-    auto State = Pipeline.PrepareBindings(Bindings);
-    if (!State)
-        return std::unexpected(State.error().Append("Failed to prepare shader bindings"));
-
-    Buf.bindPipeline(vk::PipelineBindPoint::eCompute, Pipeline.Get());
-    BindShaderParameters(Buf, vk::PipelineBindPoint::eCompute, *State);
-    return VulkanComputeCmdVisitor(Buf);
+    return PrepareAndBindPipeline(Pipeline, Bindings, Buf, vk::PipelineBindPoint::eCompute)
+        .transform([&Buf]() -> VulkanComputeCmdVisitor { return VulkanComputeCmdVisitor(Buf); });
 }
 
 auto VulkanComputeCmdVisitor::operator()(const RHIDispatchCmd& Cmd) -> void {
@@ -210,13 +214,9 @@ auto VulkanRayTracingCmdVisitor::Create(VulkanRayTracingPipeline& Pipeline,
                                         const RHIShaderBindings&  Bindings,
                                         vk::raii::CommandBuffer&  Buf)
     -> std::expected<VulkanRayTracingCmdVisitor, ErrorMessage> {
-    auto State = Pipeline.PrepareBindings(Bindings);
-    if (!State)
-        return std::unexpected(State.error().Append("Failed to prepare shader bindings"));
-
-    Buf.bindPipeline(vk::PipelineBindPoint::eRayTracingKHR, Pipeline.Get());
-    BindShaderParameters(Buf, vk::PipelineBindPoint::eRayTracingKHR, *State);
-    return VulkanRayTracingCmdVisitor(Buf, Pipeline);
+    return PrepareAndBindPipeline(Pipeline, Bindings, Buf, vk::PipelineBindPoint::eRayTracingKHR)
+        .transform(
+            [&Buf, &Pipeline]() -> VulkanRayTracingCmdVisitor { return VulkanRayTracingCmdVisitor(Buf, Pipeline); });
 }
 
 auto VulkanRayTracingCmdVisitor::operator()(const RHITraceRaysCmd& Cmd) -> void {

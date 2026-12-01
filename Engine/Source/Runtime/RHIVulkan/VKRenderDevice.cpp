@@ -182,15 +182,23 @@ auto VulkanRenderDevice::BeginFrame() -> std::expected<void, ErrorMessage> {
     return {};
 }
 
+namespace {
+
+/// @brief Publish a newly created resource in the Ready state.
+template <typename T>
+[[nodiscard]] auto PublishReadyResource(UPtr<T> Payload) -> std::expected<RHIRef<T>, ErrorMessage> {
+    auto Resource = RHIRef<T>::Create();
+    if (auto Result = Resource.Publish(std::move(Payload), RHIRefState::Ready); !Result)
+        return std::unexpected(std::move(Result.error()));
+    return Resource;
+}
+
+} // namespace
+
 auto VulkanRenderDevice::CreateReadback(StringView Name, Uint64 SizeBytes)
     -> std::expected<RHIRef<RHIReadback>, ErrorMessage> {
-    auto Result = VulkanReadback::Create(*m_ResourceContext, Name, SizeBytes, m_FramesInFlight + 1);
-    if (!Result)
-        return std::unexpected(Result.error());
-    auto Resource = RHIRef<RHIReadback>::Create();
-    if (auto Publish = Resource.Publish(std::move(*Result), RHIRefState::Ready); !Publish)
-        return std::unexpected(Publish.error());
-    return Resource;
+    return VulkanReadback::Create(*m_ResourceContext, Name, SizeBytes, m_FramesInFlight + 1)
+        .and_then(PublishReadyResource<RHIReadback>);
 }
 
 auto VulkanRenderDevice::CreateSampler(StringView Name, const RHISamplerDesc& Desc)
@@ -209,41 +217,20 @@ auto VulkanRenderDevice::CreateSampler(StringView Name, const RHISamplerDesc& De
 
 auto VulkanRenderDevice::CreateGraphicsPipeline(StringView Name, const RHIGraphicsPipelineDesc& Desc)
     -> std::expected<RHIRef<RHIGraphicsPipeline>, ErrorMessage> {
-    auto Result = VulkanGraphicsPipeline::Create(*m_ResourceContext, m_DescriptorManager, Name, Desc);
-    if (!Result)
-        return std::unexpected(Result.error());
-
-    auto                      Resource = RHIRef<RHIGraphicsPipeline>::Create();
-    UPtr<RHIGraphicsPipeline> Payload  = std::move(*Result);
-    if (auto Publish = Resource.Publish(std::move(Payload), RHIRefState::Ready); !Publish)
-        return std::unexpected(Publish.error());
-    return Resource;
+    return VulkanGraphicsPipeline::Create(*m_ResourceContext, m_DescriptorManager, Name, Desc)
+        .and_then(PublishReadyResource<RHIGraphicsPipeline>);
 }
 
 auto VulkanRenderDevice::CreateComputePipeline(StringView Name, const RHIComputePipelineDesc& Desc)
     -> std::expected<RHIRef<RHIComputePipeline>, ErrorMessage> {
-    auto Result = VulkanComputePipeline::Create(*m_ResourceContext, m_DescriptorManager, Name, Desc);
-    if (!Result)
-        return std::unexpected(Result.error());
-
-    auto                     Resource = RHIRef<RHIComputePipeline>::Create();
-    UPtr<RHIComputePipeline> Payload  = std::move(*Result);
-    if (auto Publish = Resource.Publish(std::move(Payload), RHIRefState::Ready); !Publish)
-        return std::unexpected(Publish.error());
-    return Resource;
+    return VulkanComputePipeline::Create(*m_ResourceContext, m_DescriptorManager, Name, Desc)
+        .and_then(PublishReadyResource<RHIComputePipeline>);
 }
 
 auto VulkanRenderDevice::CreateRayTracingPipeline(StringView Name, const RHIRayTracingPipelineDesc& Desc)
     -> std::expected<RHIRef<RHIRayTracingPipeline>, ErrorMessage> {
-    auto Result = VulkanRayTracingPipeline::Create(*m_ResourceContext, m_DescriptorManager, m_StagingBelt, Name, Desc);
-    if (!Result)
-        return std::unexpected(Result.error());
-
-    auto                        Resource = RHIRef<RHIRayTracingPipeline>::Create();
-    UPtr<RHIRayTracingPipeline> Payload  = std::move(*Result);
-    if (auto Publish = Resource.Publish(std::move(Payload), RHIRefState::Ready); !Publish)
-        return std::unexpected(Publish.error());
-    return Resource;
+    return VulkanRayTracingPipeline::Create(*m_ResourceContext, m_DescriptorManager, m_StagingBelt, Name, Desc)
+        .and_then(PublishReadyResource<RHIRayTracingPipeline>);
 }
 
 auto VulkanRenderDevice::Tick() -> std::expected<void, ErrorMessage> {
