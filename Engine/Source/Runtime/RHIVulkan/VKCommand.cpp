@@ -1,5 +1,7 @@
 module;
 
+#include <magic_enum/magic_enum_flags.hpp>
+
 module RHIVulkan.Command;
 
 import Core;
@@ -78,6 +80,13 @@ VulkanGraphicsCmdVisitor::~VulkanGraphicsCmdVisitor() {
         m_Buf.endRendering();
 }
 
+/// @brief Checks whether the declared range selects one native texture mip.
+[[nodiscard]] auto SelectsSingleMip(const RHISubresourceRange& Range, Uint32 MipCount) -> bool {
+    return Range.BaseMipLevel < 32 && Range.BaseMipLevel < MipCount &&
+           (Range.MipLevelCount == 1 ||
+            (Range.MipLevelCount == kRHIRemainingSubresources && Range.BaseMipLevel + 1 == MipCount));
+}
+
 /// @brief Validates pass attachments and begins dynamic rendering.
 [[nodiscard]] auto BeginRendering(const vk::raii::CommandBuffer& Buf,
                                   const VulkanGraphicsPipeline&  Pipeline,
@@ -97,20 +106,23 @@ VulkanGraphicsCmdVisitor::~VulkanGraphicsCmdVisitor() {
         const auto& ColorRT = static_cast<const VulkanTexture&>(*ColorTarget);
         if (!ColorRT.GetVkImage())
             return std::unexpected(ErrorMessage("Rendering pass color attachment has no active image"));
+        const auto Mip = AttachmentDesc.View.Range.BaseMipLevel;
+        if (!SelectsSingleMip(AttachmentDesc.View.Range, ColorRT.GetMipLevelCount()))
+            return std::unexpected(ErrorMessage("Rendering pass color attachment must select one mip"));
         if (AttachmentDesc.Clear && std::holds_alternative<std::monostate>(AttachmentDesc.ClearValue))
             return std::unexpected(ErrorMessage("Rendering pass color attachment clear value is not set"));
         ColorAttachments.push_back(vk::RenderingAttachmentInfo{
-            .imageView   = AttachmentDesc.View.Range.MipLevelCount == kRHIRemainingSubresources
-                               ? ColorRT.GetVkImageView()
-                               : ColorRT.GetVkImageView(AttachmentDesc.View.Range.BaseMipLevel),
+            .imageView   = ColorRT.GetVkImageView(Mip),
             .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
             .loadOp      = AttachmentDesc.Clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad,
             .storeOp     = vk::AttachmentStoreOp::eStore,
             .clearValue  = vk::ClearValue{.color = ToVkClearColor(AttachmentDesc.ClearValue)},
         });
         ColorFormats.push_back(ColorRT.GetFormat());
-        RenderWidth  = RenderWidth == 0 ? ColorRT.GetWidth() : (std::min)(RenderWidth, ColorRT.GetWidth());
-        RenderHeight = RenderHeight == 0 ? ColorRT.GetHeight() : (std::min)(RenderHeight, ColorRT.GetHeight());
+        const auto Width  = (std::max)(1u, ColorRT.GetWidth() >> Mip);
+        const auto Height = (std::max)(1u, ColorRT.GetHeight() >> Mip);
+        RenderWidth       = RenderWidth == 0 ? Width : (std::min)(RenderWidth, Width);
+        RenderHeight      = RenderHeight == 0 ? Height : (std::min)(RenderHeight, Height);
     }
     vk::Extent2D RenderExtent{RenderWidth, RenderHeight};
 
@@ -120,11 +132,12 @@ VulkanGraphicsCmdVisitor::~VulkanGraphicsCmdVisitor() {
         if (!DepthTarget)
             return std::unexpected(ErrorMessage("Rendering pass depth attachment is not ready"));
         const auto& VkDepthRT = static_cast<const VulkanTexture&>(*DepthTarget);
-        DepthFormat           = VkDepthRT.GetFormat();
-        DepthAttachment       = vk::RenderingAttachmentInfo{
-            .imageView   = Attachments.DepthAttachment->View.Range.MipLevelCount == kRHIRemainingSubresources
-                               ? VkDepthRT.GetVkImageView()
-                               : VkDepthRT.GetVkImageView(Attachments.DepthAttachment->View.Range.BaseMipLevel),
+        const auto  Mip       = Attachments.DepthAttachment->View.Range.BaseMipLevel;
+        if (!SelectsSingleMip(Attachments.DepthAttachment->View.Range, VkDepthRT.GetMipLevelCount()))
+            return std::unexpected(ErrorMessage("Rendering pass depth attachment must select one mip"));
+        DepthFormat     = VkDepthRT.GetFormat();
+        DepthAttachment = vk::RenderingAttachmentInfo{
+            .imageView   = VkDepthRT.GetVkImageView(Mip),
             .imageLayout = vk::ImageLayout::eDepthAttachmentOptimal,
             .loadOp  = Attachments.DepthAttachment->Clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad,
             .storeOp = vk::AttachmentStoreOp::eStore,
@@ -136,8 +149,10 @@ VulkanGraphicsCmdVisitor::~VulkanGraphicsCmdVisitor() {
         // Clamp render area to smallest attachment dimension. Vulkan requires every attachment imageView
         // extent ≥ renderArea, so if the depth RT is smaller than the color RT (or vice versa) we must
         // shrink renderArea to fit the minimum.
-        RenderExtent.width  = (std::min)(RenderExtent.width, VkDepthRT.GetWidth());
-        RenderExtent.height = (std::min)(RenderExtent.height, VkDepthRT.GetHeight());
+        const auto Width    = (std::max)(1u, VkDepthRT.GetWidth() >> Mip);
+        const auto Height   = (std::max)(1u, VkDepthRT.GetHeight() >> Mip);
+        RenderExtent.width  = ColorAttachments.empty() ? Width : (std::min)(RenderExtent.width, Width);
+        RenderExtent.height = ColorAttachments.empty() ? Height : (std::min)(RenderExtent.height, Height);
     }
 
     if (!ColorFormats.empty() && !Pipeline.IsCompatibleWith(ColorFormats, DepthFormat))
@@ -173,11 +188,56 @@ auto VulkanGraphicsCmdVisitor::operator()(const RHISetScissorCmd& Cmd) -> void {
     m_Buf.setScissor(0, {vk::Rect2D{{Cmd.X, Cmd.Y}, {Cmd.Width, Cmd.Height}}});
 }
 
+/// @brief Native buffer slice after checking its declared role and the realized backing resource.
+struct VulkanDrawBuffer {
+    vk::Buffer     Buffer;
+    vk::DeviceSize Offset;
+    vk::DeviceSize Size;
+    bool           UsesRemainingRange;
+};
+
+/// @brief Resolves a ready draw operand to the range held by the command list.
+[[nodiscard]] auto ResolveDrawBuffer(const RHIBufferView& View, RHIBufferUsage Usage, Uint64 Alignment)
+    -> std::expected<VulkanDrawBuffer, ErrorMessage> {
+    const auto* Resource = View.Buffer.TryGet();
+    if (!Resource || View.Usage != Usage || View.Access != RHIAccess::Read ||
+        !magic_enum::enum_flags_test(Resource->GetUsage(), Usage))
+        return std::unexpected(ErrorMessage("Draw requires a ready readable buffer created for its declared usage"));
+
+    if (View.Offset >= Resource->GetSize() || View.Offset % Alignment != 0)
+        return std::unexpected(ErrorMessage("Draw buffer offset is out of range or misaligned"));
+    const auto Remaining = Resource->GetSize() - View.Offset;
+    const auto Range     = View.Range == kRHIWholeBuffer ? Remaining : View.Range;
+    if (Range == 0 || Range > Remaining || Range % Alignment != 0)
+        return std::unexpected(ErrorMessage("Draw buffer range is out of bounds or misaligned"));
+
+    const auto& Buffer     = static_cast<const VulkanBuffer&>(*Resource);
+    const auto  Allocation = Buffer.GetProp<TransientBufferProp>();
+    return VulkanDrawBuffer{.Buffer             = Buffer.GetVkBuffer(),
+                            .Offset             = (Allocation ? Allocation->get().Allocation.Offset : 0) + View.Offset,
+                            .Size               = Range,
+                            .UsesRemainingRange = Range == Remaining};
+}
+
+/// @brief Reports whether native Uint32 index binding can honor the selected range.
+[[nodiscard]] auto CanBindIndexRange(const VulkanDrawBuffer& Buffer) -> bool {
+    return Buffer.UsesRemainingRange ||
+           VulkanCapability::Get().GetFeatures<vk::PhysicalDeviceVulkan14Features>().maintenance5;
+}
+
+/// @brief Binds the validated index slice using the device's supported command.
+auto BindIndexRange(const vk::raii::CommandBuffer& Commands, const VulkanDrawBuffer& Buffer) -> void {
+    if (VulkanCapability::Get().GetFeatures<vk::PhysicalDeviceVulkan14Features>().maintenance5)
+        Commands.bindIndexBuffer2(Buffer.Buffer, Buffer.Offset, Buffer.Size, vk::IndexType::eUint32);
+    else
+        Commands.bindIndexBuffer(Buffer.Buffer, Buffer.Offset, vk::IndexType::eUint32);
+}
+
 auto VulkanGraphicsCmdVisitor::BindVertexBuffers(std::span<const RHIBufferView> VertexBuffers) -> void {
-    const Uint32 MaxVertexInputBindings = VulkanCapability::Get().GetProperties().limits.maxVertexInputBindings;
-    if (VertexBuffers.size() > MaxVertexInputBindings) {
-        m_Error = ErrorMessage(Format(
-            "Draw has {} vertex buffers, exceeding the device limit {}", VertexBuffers.size(), MaxVertexInputBindings));
+    const auto MaxBindings = VulkanCapability::Get().GetProperties().limits.maxVertexInputBindings;
+    if (VertexBuffers.size() > MaxBindings) {
+        m_Error = ErrorMessage(
+            Format("Draw has {} vertex buffers, exceeding the device limit {}", VertexBuffers.size(), MaxBindings));
         return;
     }
     for (const auto& Binding : m_Pipeline.GetVertexInputLayout().Bindings) {
@@ -189,165 +249,95 @@ auto VulkanGraphicsCmdVisitor::BindVertexBuffers(std::span<const RHIBufferView> 
     if (VertexBuffers.empty())
         return;
 
-    std::vector<vk::Buffer>     Handles(VertexBuffers.size());
-    std::vector<vk::DeviceSize> Offsets(VertexBuffers.size());
-    for (std::size_t I = 0; I < VertexBuffers.size(); ++I) {
-        const auto& View     = VertexBuffers[I];
-        const auto* Resource = View.GetBuffer().TryGet();
-        if (!Resource || View.GetUsage() != RHIBufferUsage::Vertex || View.GetAccess() != RHIAccess::Read ||
-            View.GetOffset() % sizeof(Uint32) != 0 || View.GetOffset() >= Resource->GetSize()) {
-            m_Error = ErrorMessage("Draw has an invalid vertex buffer view");
+    std::vector<vk::Buffer>     Handles;
+    std::vector<vk::DeviceSize> Offsets;
+    std::vector<vk::DeviceSize> Sizes;
+    Handles.reserve(VertexBuffers.size());
+    Offsets.reserve(VertexBuffers.size());
+    Sizes.reserve(VertexBuffers.size());
+    // Validate every stream before recording any native bind.
+    for (const auto& View : VertexBuffers) {
+        auto Buffer = ResolveDrawBuffer(View, RHIBufferUsage::Vertex, alignof(Float32));
+        if (!Buffer) {
+            m_Error = Buffer.error().Append("Invalid vertex buffer view");
             return;
         }
-        const Uint64 VertexRange =
-            View.GetRange() == kRHIWholeBuffer ? Resource->GetSize() - View.GetOffset() : View.GetRange();
-        if (VertexRange == 0 || VertexRange > Resource->GetSize() - View.GetOffset() ||
-            VertexRange % sizeof(Uint32) != 0) {
-            m_Error = ErrorMessage("Draw vertex buffer view range is invalid");
-            return;
-        }
-        const auto& Vertex = static_cast<const VulkanBuffer&>(*Resource);
-        const auto  Prop   = Vertex.GetProp<TransientBufferProp>();
-        Handles[I]         = Vertex.GetVkBuffer();
-        Offsets[I]         = (Prop ? Prop->get().Allocation.Offset : 0) + View.GetOffset();
+        Handles.push_back(Buffer->Buffer);
+        Offsets.push_back(Buffer->Offset);
+        Sizes.push_back(Buffer->Size);
     }
-    m_Buf.bindVertexBuffers(0, Handles, Offsets);
+    m_Buf.bindVertexBuffers2(0, Handles, Offsets, Sizes);
 }
 
 auto VulkanGraphicsCmdVisitor::operator()(const RHIDrawCmd& Cmd) -> void {
     BindVertexBuffers(Cmd.VertexBuffers);
-    if (m_Error)
-        return;
-    m_Buf.draw(Cmd.VertexCount, Cmd.InstanceCount, Cmd.FirstVertex, Cmd.FirstInstance);
+    if (!m_Error)
+        m_Buf.draw(Cmd.VertexCount, Cmd.InstanceCount, Cmd.FirstVertex, Cmd.FirstInstance);
 }
 
 auto VulkanGraphicsCmdVisitor::operator()(const RHIDrawIndexedCmd& Cmd) -> void {
-    const auto* IndexBufferPtr = Cmd.IndexBuffer.GetBuffer().TryGet();
-    if (!IndexBufferPtr || Cmd.IndexBuffer.GetUsage() != RHIBufferUsage::Index ||
-        Cmd.IndexBuffer.GetAccess() != RHIAccess::Read) {
-        m_Error = ErrorMessage("Indexed draw requires a ready readable index buffer view");
+    auto Index = ResolveDrawBuffer(Cmd.IndexBuffer, RHIBufferUsage::Index, sizeof(Uint32));
+    if (!Index) {
+        m_Error = Index.error().Append("Invalid index buffer view");
         return;
     }
-    if (Cmd.IndexBuffer.GetOffset() % sizeof(Uint32) != 0 || Cmd.IndexBuffer.GetOffset() > IndexBufferPtr->GetSize()) {
-        m_Error = ErrorMessage("Indexed draw index buffer view offset is invalid");
+    const auto AvailableIndices = Index->Size / sizeof(Uint32);
+    if (Cmd.FirstIndex > AvailableIndices || Cmd.IndexCount > AvailableIndices - Cmd.FirstIndex ||
+        !CanBindIndexRange(*Index)) {
+        m_Error = ErrorMessage("Indexed draw's count or range exceeds the available index binding");
         return;
     }
-    const Uint64 IndexRange = Cmd.IndexBuffer.GetRange() == kRHIWholeBuffer
-                                  ? IndexBufferPtr->GetSize() - Cmd.IndexBuffer.GetOffset()
-                                  : Cmd.IndexBuffer.GetRange();
-    if (IndexRange > IndexBufferPtr->GetSize() - Cmd.IndexBuffer.GetOffset() || IndexRange < sizeof(Uint32)) {
-        m_Error = ErrorMessage("Indexed draw index range is invalid");
-        return;
-    }
-    const Uint64 AvailableIndices = IndexRange / sizeof(Uint32);
-    if (Cmd.FirstIndex > AvailableIndices || Cmd.IndexCount > AvailableIndices - Cmd.FirstIndex) {
-        m_Error = ErrorMessage("Indexed draw index count exceeds its buffer view");
-        return;
-    }
-
     BindVertexBuffers(Cmd.VertexBuffers);
     if (m_Error)
         return;
-    const auto& Index = static_cast<const VulkanBuffer&>(*IndexBufferPtr);
-    const auto  Prop  = Index.GetProp<TransientBufferProp>();
-    m_Buf.bindIndexBuffer(Index.GetVkBuffer(),
-                          (Prop ? Prop->get().Allocation.Offset : 0) + Cmd.IndexBuffer.GetOffset(),
-                          vk::IndexType::eUint32);
+    BindIndexRange(m_Buf, *Index);
     m_Buf.drawIndexed(Cmd.IndexCount, Cmd.InstanceCount, Cmd.FirstIndex, Cmd.VertexOffset, Cmd.FirstInstance);
 }
 
+/// @brief Checks the device draw limit and the number of complete records in an indirect slice.
+template <typename IndirectCommand>
+[[nodiscard]] auto ResolveIndirectDrawBuffer(const RHIBufferView& View, Uint32 Count)
+    -> std::expected<VulkanDrawBuffer, ErrorMessage> {
+    auto Buffer = ResolveDrawBuffer(View, RHIBufferUsage::Indirect, alignof(IndirectCommand));
+    if (!Buffer)
+        return std::unexpected(Buffer.error().Append("Invalid indirect buffer view"));
+    if (Count == 0 || Count > VulkanCapability::Get().GetProperties().limits.maxDrawIndirectCount ||
+        Count > Buffer->Size / sizeof(IndirectCommand))
+        return std::unexpected(ErrorMessage("Indirect draw count exceeds the device limit or buffer view"));
+    return Buffer;
+}
+
 auto VulkanGraphicsCmdVisitor::operator()(const RHIDrawIndirectCmd& Cmd) -> void {
-    const auto* Buffer = Cmd.IndirectBuffer.GetBuffer().TryGet();
-    if (!Buffer || Cmd.IndirectBuffer.GetUsage() != RHIBufferUsage::Indirect ||
-        Cmd.IndirectBuffer.GetAccess() != RHIAccess::Read) {
-        m_Error = ErrorMessage("Indirect draw requires a ready readable indirect buffer view");
-        return;
-    }
-    if (Cmd.DrawCount == 0 || Cmd.DrawCount > VulkanCapability::Get().GetProperties().limits.maxDrawIndirectCount) {
-        m_Error = ErrorMessage("Indirect draw count is outside the Vulkan supported range");
-        return;
-    }
-    if (Cmd.IndirectBuffer.GetOffset() % alignof(RHIIndirectCommand) != 0 ||
-        Cmd.IndirectBuffer.GetOffset() > Buffer->GetSize()) {
-        m_Error = ErrorMessage("Indirect draw view offset exceeds its buffer");
-        return;
-    }
-    const Uint64 ViewRange = Cmd.IndirectBuffer.GetRange() == kRHIWholeBuffer
-                                 ? Buffer->GetSize() - Cmd.IndirectBuffer.GetOffset()
-                                 : Cmd.IndirectBuffer.GetRange();
-    if (ViewRange > Buffer->GetSize() - Cmd.IndirectBuffer.GetOffset() ||
-        Cmd.DrawCount > ViewRange / sizeof(RHIIndirectCommand)) {
-        m_Error = ErrorMessage("Indirect draw range exceeds its buffer view");
-        return;
-    }
-    const auto& Indirect = static_cast<const VulkanBuffer&>(*Buffer);
-    const auto  Prop     = Indirect.GetProp<TransientBufferProp>();
-    if (!Prop) {
-        m_Error = ErrorMessage("Indirect draw buffer has no transient state");
+    auto Indirect = ResolveIndirectDrawBuffer<RHIIndirectCommand>(Cmd.IndirectBuffer, Cmd.DrawCount);
+    if (!Indirect) {
+        m_Error = std::move(Indirect.error());
         return;
     }
     BindVertexBuffers(Cmd.VertexBuffers);
-    if (m_Error)
-        return;
-    m_Buf.drawIndirect(Indirect.GetVkBuffer(),
-                       Prop->get().Allocation.Offset + Cmd.IndirectBuffer.GetOffset(),
-                       Cmd.DrawCount,
-                       sizeof(RHIIndirectCommand));
+    if (!m_Error)
+        m_Buf.drawIndirect(Indirect->Buffer, Indirect->Offset, Cmd.DrawCount, sizeof(RHIIndirectCommand));
 }
 
 auto VulkanGraphicsCmdVisitor::operator()(const RHIDrawIndexedIndirectCmd& Cmd) -> void {
-    if (Cmd.DrawCount == 0 || Cmd.DrawCount > VulkanCapability::Get().GetProperties().limits.maxDrawIndirectCount) {
-        m_Error = ErrorMessage("Indexed indirect draw has invalid vertex-buffer or draw-count values");
+    auto Indirect = ResolveIndirectDrawBuffer<RHIIndexedIndirectCommand>(Cmd.IndirectBuffer, Cmd.DrawCount);
+    if (!Indirect) {
+        m_Error = std::move(Indirect.error());
         return;
     }
-    const auto* IndirectBufferPtr = Cmd.IndirectBuffer.GetBuffer().TryGet();
-    const auto* IndexBufferPtr    = Cmd.IndexBuffer.GetBuffer().TryGet();
-    if (!IndirectBufferPtr || !IndexBufferPtr || Cmd.IndirectBuffer.GetUsage() != RHIBufferUsage::Indirect ||
-        Cmd.IndexBuffer.GetUsage() != RHIBufferUsage::Index || Cmd.IndirectBuffer.GetAccess() != RHIAccess::Read ||
-        Cmd.IndexBuffer.GetAccess() != RHIAccess::Read) {
-        m_Error = ErrorMessage("Indexed draw requires ready readable indirect and index buffer views");
+    auto Index = ResolveDrawBuffer(Cmd.IndexBuffer, RHIBufferUsage::Index, sizeof(Uint32));
+    if (!Index) {
+        m_Error = Index.error().Append("Invalid index buffer view");
         return;
     }
-    if (Cmd.IndirectBuffer.GetOffset() % alignof(RHIIndexedIndirectCommand) != 0 ||
-        Cmd.IndexBuffer.GetOffset() % sizeof(Uint32) != 0 ||
-        Cmd.IndirectBuffer.GetOffset() > IndirectBufferPtr->GetSize() ||
-        Cmd.IndexBuffer.GetOffset() > IndexBufferPtr->GetSize()) {
-        m_Error = ErrorMessage("Indexed draw buffer view offset is invalid");
+    if (!CanBindIndexRange(*Index)) {
+        m_Error = ErrorMessage("Indexed indirect draw requires a supported index binding range");
         return;
     }
-    const Uint64 IndirectRange = Cmd.IndirectBuffer.GetRange() == kRHIWholeBuffer
-                                     ? IndirectBufferPtr->GetSize() - Cmd.IndirectBuffer.GetOffset()
-                                     : Cmd.IndirectBuffer.GetRange();
-    if (IndirectRange > IndirectBufferPtr->GetSize() - Cmd.IndirectBuffer.GetOffset() ||
-        Cmd.DrawCount > IndirectRange / sizeof(RHIIndexedIndirectCommand)) {
-        m_Error = ErrorMessage("Indexed indirect draw range exceeds its buffer view");
-        return;
-    }
-    const Uint64 IndexRange = Cmd.IndexBuffer.GetRange() == kRHIWholeBuffer
-                                  ? IndexBufferPtr->GetSize() - Cmd.IndexBuffer.GetOffset()
-                                  : Cmd.IndexBuffer.GetRange();
-    if (IndexRange > IndexBufferPtr->GetSize() - Cmd.IndexBuffer.GetOffset() || IndexRange < sizeof(Uint32)) {
-        m_Error = ErrorMessage("Indexed draw index range is invalid");
-        return;
-    }
-    const auto& Indirect     = static_cast<const VulkanBuffer&>(*IndirectBufferPtr);
-    const auto  IndirectProp = Indirect.GetProp<TransientBufferProp>();
-    if (!IndirectProp) {
-        m_Error = ErrorMessage("Indexed indirect draw buffer has no transient state");
-        return;
-    }
-    const auto& Index     = static_cast<const VulkanBuffer&>(*IndexBufferPtr);
-    const auto  IndexProp = Index.GetProp<TransientBufferProp>();
     BindVertexBuffers(Cmd.VertexBuffers);
     if (m_Error)
         return;
-    m_Buf.bindIndexBuffer(Index.GetVkBuffer(),
-                          (IndexProp ? IndexProp->get().Allocation.Offset : 0) + Cmd.IndexBuffer.GetOffset(),
-                          vk::IndexType::eUint32);
-    m_Buf.drawIndexedIndirect(Indirect.GetVkBuffer(),
-                              IndirectProp->get().Allocation.Offset + Cmd.IndirectBuffer.GetOffset(),
-                              Cmd.DrawCount,
-                              sizeof(RHIIndexedIndirectCommand));
+    BindIndexRange(m_Buf, *Index);
+    m_Buf.drawIndexedIndirect(Indirect->Buffer, Indirect->Offset, Cmd.DrawCount, sizeof(RHIIndexedIndirectCommand));
 }
 
 auto VulkanComputeCmdVisitor::Create(VulkanComputePipeline&   Pipeline,
@@ -404,14 +394,18 @@ template <typename TRegion>
     const auto  TargetImage = Target ? Target->GetVkImage() : vk::Image{};
     if (!SourceImage || !TargetImage)
         return std::unexpected(ErrorMessage("Blit requires ready source and destination images"));
-    if (SourceView.Usage != RHITextureUsage::TransferSrc || TargetView.Usage != RHITextureUsage::TransferDst ||
+    if (SourceView.Usage != RHITextureUsage::TransferSrc || SourceView.Access != RHIAccess::Read ||
+        TargetView.Usage != RHITextureUsage::TransferDst || TargetView.Access != RHIAccess::Write ||
+        !magic_enum::enum_flags_test(Source->GetUsage(), SourceView.Usage) ||
+        !magic_enum::enum_flags_test(Target->GetUsage(), TargetView.Usage) ||
         ToVkImageAspect(Source->GetFormat()) != vk::ImageAspectFlagBits::eColor ||
         ToVkImageAspect(Target->GetFormat()) != vk::ImageAspectFlagBits::eColor)
         return std::unexpected(ErrorMessage("Blit requires color views with TransferSrc and TransferDst usage"));
 
     const auto SrcMip = SourceView.Range.BaseMipLevel;
     const auto DstMip = TargetView.Range.BaseMipLevel;
-    if (SrcMip >= Source->GetMipLevelCount() || DstMip >= Target->GetMipLevelCount() ||
+    if (!SelectsSingleMip(SourceView.Range, Source->GetMipLevelCount()) ||
+        !SelectsSingleMip(TargetView.Range, Target->GetMipLevelCount()) ||
         (SourceImage == TargetImage && SrcMip == DstMip))
         return std::unexpected(ErrorMessage("Blit requires distinct, valid texture subresources"));
 
@@ -480,7 +474,8 @@ auto VulkanTransferCmdVisitor::operator()(const RHIReadbackTextureCmd& Cmd) -> v
     const auto* SourcePtr = Cmd.Source.GetTexture().TryGet();
     auto*       TargetPtr = Cmd.Target.TryGet();
     if (!SourcePtr || !TargetPtr || Cmd.Source.GetUsage() != RHITextureUsage::TransferSrc ||
-        Cmd.Source.GetAccess() != RHIAccess::Read) {
+        Cmd.Source.GetAccess() != RHIAccess::Read ||
+        !magic_enum::enum_flags_test(SourcePtr->GetUsage(), Cmd.Source.GetUsage())) {
         m_Error = ErrorMessage("Texture-readback requires ready resources and a readable transfer-source view");
         return;
     }
@@ -493,9 +488,7 @@ auto VulkanTransferCmdVisitor::operator()(const RHIReadbackTextureCmd& Cmd) -> v
         return;
     }
     const Uint32 Mip = Cmd.Source.GetRange().BaseMipLevel;
-    if (Mip >= 32 || Mip >= Src.GetMipLevelCount() ||
-        (Cmd.Source.GetRange().MipLevelCount != 1 &&
-         (Cmd.Source.GetRange().MipLevelCount != kRHIRemainingSubresources || Mip + 1 != Src.GetMipLevelCount()))) {
+    if (!SelectsSingleMip(Cmd.Source.Range, Src.GetMipLevelCount())) {
         m_Error = ErrorMessage("Texture-readback view must select one valid mip");
         return;
     }

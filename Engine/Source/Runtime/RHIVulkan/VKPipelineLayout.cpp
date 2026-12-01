@@ -481,9 +481,17 @@ auto VulkanPipelineLayout::PrepareBindings(const RHIShaderBindings& Bindings) co
         if (!Location)
             return std::unexpected(std::move(Location.error()));
         const auto& [SetIndex, Info] = *Location;
-        const auto ArrayIndex        = Resource.ArrayIndex;
-        Batches[SetIndex].AppendTextureWrite(
-            Info.BindingIndex, ArrayIndex, static_cast<const VulkanTexture&>(*Resource.View.Texture), Resource.View);
+        const auto  ArrayIndex       = Resource.ArrayIndex;
+        const auto& Texture          = static_cast<const VulkanTexture&>(*Resource.View.Texture);
+        const auto& Range            = Resource.View.Range;
+        const bool  UsesWholeChain   = Range.BaseMipLevel == 0 && Range.MipLevelCount == kRHIRemainingSubresources;
+        const bool UsesSingleMip = Range.BaseMipLevel < Texture.GetMipLevelCount() &&
+                                   (Range.MipLevelCount == 1 || (Range.MipLevelCount == kRHIRemainingSubresources &&
+                                                                 Range.BaseMipLevel + 1 == Texture.GetMipLevelCount()));
+        if (!UsesWholeChain && !UsesSingleMip)
+            return std::unexpected(
+                ErrorMessage(Format("Texture binding '{}' requires one mip or the whole chain", Info.ParameterPath)));
+        Batches[SetIndex].AppendTextureWrite(Info.BindingIndex, ArrayIndex, Texture, Resource.View);
     }
     for (const auto& Resource : Bindings.GetSamplers()) {
         auto Location = FindBinding(Resource.ParameterPath,

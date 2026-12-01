@@ -211,7 +211,7 @@ TEST_F(GraphicsCommandTest, RecordsTransferCommands) {
                                                       RHIAccess::Read,
                                                       RHISubresourceRange{.BaseMipLevel = 2, .MipLevelCount = 1});
     RHITransferCommandList Pass;
-    Pass.ReadbackTexture(MipView, 1, 0, Readback, 3, 2);
+    Pass.ReadbackTexture(MipView, 1, 0, 3, 2, Readback);
 
     const auto Commands = Pass.GetCommands();
     ASSERT_EQ(Commands.size(), 1u);

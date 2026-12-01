@@ -142,7 +142,7 @@ auto VulkanDescriptorWriteBatch::AppendTextureWrite(Uint32                Bindin
                                                     const VulkanTexture&  Texture,
                                                     const RHITextureView& View) -> void {
     // A remaining-mips request selects the whole view. An explicit count selects the base mip's view.
-    const bool IsWholeView = View.Range.MipLevelCount == kRHIRemainingSubresources;
+    const bool IsWholeView = View.Range.BaseMipLevel == 0 && View.Range.MipLevelCount == kRHIRemainingSubresources;
     const auto BackBuffer  = Texture.GetProp<BackBufferTextureProp>();
     // Record the selected range and layout alongside the resource and back-buffer view identities.
     InsertWrite(

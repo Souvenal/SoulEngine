@@ -99,11 +99,8 @@ auto RHITransferCommandList::BlitNormalized(RHITextureView Source, RHITextureVie
 }
 
 auto RHITransferCommandList::ReadbackTexture(
-    RHITextureView Source, Uint32 SrcX, Uint32 SrcY, RHIRef<RHIReadback> Target, Uint32 SrcWidth, Uint32 SrcHeight)
+    RHITextureView Source, Uint32 SrcX, Uint32 SrcY, Uint32 SrcWidth, Uint32 SrcHeight, RHIRef<RHIReadback> Target)
     -> void {
-    if (Source.Texture.GetState() == RHIRefState::Unknown || Target.GetState() == RHIRefState::Unknown ||
-        SrcWidth == 0 || SrcHeight == 0)
-        return;
     m_Commands.emplace_back(RHIReadbackTextureCmd{
         .Source    = std::move(Source),
         .SrcX      = SrcX,

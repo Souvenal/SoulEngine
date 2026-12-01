@@ -162,8 +162,12 @@ auto VisitField(RGBufferView<U, A, S>& Field, FnT& On) -> void {
 /// @brief Registers each element of an owned dynamic view collection.
 template <typename ViewT, typename FnT>
 auto VisitField(std::vector<ViewT>& Views, FnT& On) -> void {
-    for (auto& View : Views)
-        VisitField(View, On);
+    if constexpr (requires(ViewT& View) {
+                      View.BindResourceTable(std::declval<const std::vector<RGResourceEntry>&>());
+                  }) {
+        for (auto& View : Views)
+            VisitField(View, On);
+    }
 }
 
 // Boilerplate generator for the structured-binding arities of ForEachView. Macros cannot be exported from a
