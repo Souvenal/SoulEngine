@@ -27,19 +27,39 @@ export struct RHISetScissorCmd {
     Uint32 Height = 0;
 };
 
-/// @brief Draw non-indexed primitives. All geometry reaches shaders through
-/// vertex pulling (BDA) or indirect draws; there is no vertex-buffer binding path. The fullscreen-triangle
-/// users emit the default 3.
+/// @brief Draw non-indexed primitives with complete vertex, instance, and stream inputs.
 export struct RHIDrawCmd {
-    Uint32 VertexCount = 3;
+    std::vector<RHIBufferView> VertexBuffers = {};
+    Uint32                     VertexCount   = 0;
+    Uint32                     InstanceCount = 1;
+    Uint32                     FirstVertex   = 0;
+    Uint32                     FirstInstance = 0;
 };
 
 /// @brief Draw non-indexed primitives from GPU-written indirect commands.
 export struct RHIDrawIndirectCmd {
-    RHIRef<RHIBuffer> IndirectBuffer = nullptr;
-    Uint64            Offset         = 0;
-    Uint32            DrawCount      = 1;
-    Uint32            Stride         = sizeof(Uint32) * 4;
+    std::vector<RHIBufferView> VertexBuffers = {};
+    RHIBufferView              IndirectBuffer;
+    Uint32                     DrawCount = 1;
+};
+
+/// @brief Draw indexed primitives with complete index, vertex, and instance inputs.
+export struct RHIDrawIndexedCmd {
+    std::vector<RHIBufferView> VertexBuffers = {};
+    RHIBufferView              IndexBuffer;
+    Uint32                     IndexCount    = 0;
+    Uint32                     InstanceCount = 1;
+    Uint32                     FirstIndex    = 0;
+    Int32                      VertexOffset  = 0;
+    Uint32                     FirstInstance = 0;
+};
+
+/// @brief Draw indexed primitives from GPU-written indexed indirect commands.
+export struct RHIDrawIndexedIndirectCmd {
+    std::vector<RHIBufferView> VertexBuffers = {};
+    RHIBufferView              IndexBuffer;
+    RHIBufferView              IndirectBuffer;
+    Uint32                     DrawCount = 1;
 };
 
 /// @brief Dispatch compute workgroups.
@@ -59,7 +79,7 @@ export struct RHITraceRaysCmd {
 /// @brief Read back a texel region from a render target into a readback. The backend picks an internal ring
 /// position and stamps it with the submission's timeline value.
 export struct RHIReadbackTextureCmd {
-    RHIRef<RHITexture>  Source    = nullptr;
+    RHITextureView      Source    = {};
     Uint32              SrcX      = 0;
     Uint32              SrcY      = 0;
     Uint32              SrcWidth  = 1;
@@ -85,7 +105,9 @@ export struct RHIBlitNormalizedCmd {
 export using RHICommand = std::variant<RHISetViewportCmd,
                                        RHISetScissorCmd,
                                        RHIDrawCmd,
+                                       RHIDrawIndexedCmd,
                                        RHIDrawIndirectCmd,
+                                       RHIDrawIndexedIndirectCmd,
                                        RHIDispatchCmd,
                                        RHITraceRaysCmd,
                                        RHIReadbackTextureCmd,
@@ -103,12 +125,31 @@ export class RHIGraphicsCommandList {
 
     auto SetScissorRect(Int32 X, Int32 Y, Uint32 W, Uint32 H) -> void;
 
-    auto Draw() -> void;
+    /// @brief Appends a direct draw with its vertex streams.
+    auto Draw(std::span<const RHIBufferView> VertexBuffers,
+              Uint32                         VertexCount   = 3,
+              Uint32                         InstanceCount = 1,
+              Uint32                         FirstVertex   = 0,
+              Uint32                         FirstInstance = 0) -> void;
 
-    auto DrawIndirect(RHIRef<RHIBuffer> IndirectBuffer,
-                      Uint64            Offset    = 0,
-                      Uint32            DrawCount = 1,
-                      Uint32            Stride    = sizeof(Uint32) * 4) -> void;
+    /// @brief Appends a direct indexed draw with its vertex and index inputs.
+    auto DrawIndexed(std::span<const RHIBufferView> VertexBuffers,
+                     RHIBufferView                  IndexBuffer,
+                     Uint32                         IndexCount,
+                     Uint32                         InstanceCount = 1,
+                     Uint32                         FirstIndex    = 0,
+                     Int32                          VertexOffset  = 0,
+                     Uint32                         FirstInstance = 0) -> void;
+
+    /// @brief Appends a draw from a slice of non-indexed indirect commands.
+    auto DrawIndirect(std::span<const RHIBufferView> VertexBuffers, RHIBufferView IndirectBuffer, Uint32 DrawCount = 1)
+        -> void;
+
+    /// @brief Appends a draw from a slice of indexed indirect commands with its index and vertex inputs.
+    auto DrawIndexedIndirect(std::span<const RHIBufferView> VertexBuffers,
+                             RHIBufferView                  IndexBuffer,
+                             RHIBufferView                  IndirectBuffer,
+                             Uint32                         DrawCount = 1) -> void;
 
   private:
     std::vector<RHICommand> m_Commands = {};
@@ -144,12 +185,9 @@ export class RHITransferCommandList {
                         Rect<Float32>  Region = {.MaxX = 1.0f, .MaxY = 1.0f}) -> void;
 
     /// @brief Read back a texel region of a render target into a readback's backend ring.
-    auto ReadbackTexture(RHIRef<RHITexture>  Source,
-                         Uint32              SrcX,
-                         Uint32              SrcY,
-                         RHIRef<RHIReadback> Target,
-                         Uint32              SrcWidth  = 1,
-                         Uint32              SrcHeight = 1) -> void;
+    auto ReadbackTexture(
+        RHITextureView Source, Uint32 SrcX, Uint32 SrcY, Uint32 SrcWidth, Uint32 SrcHeight, RHIRef<RHIReadback> Target)
+        -> void;
 
   private:
     std::vector<RHICommand> m_Commands = {};

@@ -33,7 +33,7 @@ export class EntityPickingPass {
             return std::unexpected(ErrorMessage("Entity picking pass requires a source and a readback target"));
 
         RHITransferCommandList Commands;
-        Commands.ReadbackTexture(Source.Texture, Params.Pixel.X, Params.Pixel.Y, Params.Readback);
+        Commands.ReadbackTexture(Source, Params.Pixel.X, Params.Pixel.Y, 1, 1, Params.Readback);
         return Commands;
     }
 };
