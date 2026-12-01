@@ -126,7 +126,7 @@ export class RHIGraphicsCommandList {
     auto SetScissorRect(Int32 X, Int32 Y, Uint32 W, Uint32 H) -> void;
 
     /// @brief Appends a direct draw with its vertex streams.
-    auto Draw(std::span<const RHIBufferView> VertexBuffers = {},
+    auto Draw(std::span<const RHIBufferView> VertexBuffers,
               Uint32                         VertexCount   = 3,
               Uint32                         InstanceCount = 1,
               Uint32                         FirstVertex   = 0,
@@ -185,12 +185,9 @@ export class RHITransferCommandList {
                         Rect<Float32>  Region = {.MaxX = 1.0f, .MaxY = 1.0f}) -> void;
 
     /// @brief Read back a texel region of a render target into a readback's backend ring.
-    auto ReadbackTexture(RHITextureView      Source,
-                         Uint32              SrcX,
-                         Uint32              SrcY,
-                         RHIRef<RHIReadback> Target,
-                         Uint32              SrcWidth  = 1,
-                         Uint32              SrcHeight = 1) -> void;
+    auto ReadbackTexture(
+        RHITextureView Source, Uint32 SrcX, Uint32 SrcY, Uint32 SrcWidth, Uint32 SrcHeight, RHIRef<RHIReadback> Target)
+        -> void;
 
   private:
     std::vector<RHICommand> m_Commands = {};

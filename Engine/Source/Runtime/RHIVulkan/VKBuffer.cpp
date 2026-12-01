@@ -286,11 +286,13 @@ auto VulkanBufferManager::ValidateDesc(const RHIBufferDesc& Desc) -> std::expect
         // Only two belt lanes exist today: uniform (Constant) and shader storage (Storage). Indirect is an
         // orthogonal usage the storage ring already carries, not a lane of its own. "Not uniform" must never
         // silently mean "storage" — a usage with neither lane bit has no belt and is rejected.
-        constexpr auto kLaneUsages = RHIBufferUsage::Constant | RHIBufferUsage::Storage;
-        if (!magic_enum::enum_flags_test_any(Desc.Usage, kLaneUsages))
-            return std::unexpected(
-                ErrorMessage("RHIBufferDesc: transient buffers currently allow only the Constant (uniform belt) or "
-                             "Storage (shader-storage belt) usage bits"));
+        constexpr auto StorageUsages = RHIBufferUsage::Storage | RHIBufferUsage::Indirect;
+        const bool     IsUniform     = Desc.Usage == RHIBufferUsage::Constant;
+        const bool     IsStorage     = magic_enum::enum_flags_test(Desc.Usage, RHIBufferUsage::Storage) &&
+                                       magic_enum::enum_flags_test(StorageUsages, Desc.Usage);
+        if (!IsUniform && !IsStorage)
+            return std::unexpected(ErrorMessage(
+                "RHIBufferDesc: transient buffers require Constant or Storage with optional Indirect usage"));
         return {};
     }
     if (Desc.MemoryUsage == RHIMemoryUsage::Unknown)
