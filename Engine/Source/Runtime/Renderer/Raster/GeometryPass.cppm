@@ -45,22 +45,22 @@ export class GeometryPass {
     /// site assigns identities only. The remaining fields are passthrough (bindless table, samplers, draw
     /// count).
     struct Parameter {
-        RGTextureView<RHITextureUsage::RenderTarget, RHIAccess::Write> Albedo;
-        RGTextureView<RHITextureUsage::RenderTarget, RHIAccess::Write> Normal;
-        RGTextureView<RHITextureUsage::RenderTarget, RHIAccess::Write> MaterialId;
-        RGTextureView<RHITextureUsage::RenderTarget, RHIAccess::Write> EntityId;
-        RGTextureView<RHITextureUsage::DepthStencil, RHIAccess::Write> Depth;
-        RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>         InstanceBuffer;
+        RGTextureView<RHITextureUsage::RenderTarget, RHIAccess::Write>       Albedo;
+        RGTextureView<RHITextureUsage::RenderTarget, RHIAccess::Write>       Normal;
+        RGTextureView<RHITextureUsage::RenderTarget, RHIAccess::Write>       MaterialId;
+        RGTextureView<RHITextureUsage::RenderTarget, RHIAccess::Write>       EntityId;
+        RGTextureView<RHITextureUsage::DepthStencil, RHIAccess::Write>       Depth;
+        RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>               InstanceBuffer;
         std::vector<RGBufferView<RHIBufferUsage::Indirect, RHIAccess::Read>> IndirectBuffers = {};
-        RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>         GeometryBuffer;
-        RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>         MaterialBuffer;
-        RGBufferView<RHIBufferUsage::Constant, RHIAccess::Read>        FrameBuffer;
-        RGBufferView<RHIBufferUsage::Constant, RHIAccess::Read>        ViewBuffer;
+        RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>               GeometryBuffer;
+        RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>               MaterialBuffer;
+        RGBufferView<RHIBufferUsage::Constant, RHIAccess::Read>              FrameBuffer;
+        RGBufferView<RHIBufferUsage::Constant, RHIAccess::Read>              ViewBuffer;
         std::vector<RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>>  AttributeBuffers   = {};
         std::vector<RGBufferView<RHIBufferUsage::Index, RHIAccess::Read>>    IndexBuffers       = {};
-        RHIRef<RHISampler>                                             LinearSampler      = nullptr;
-        RHIRef<RHISampler>                                             AnisotropicSampler = nullptr;
-        Uint32                                                         DrawCount          = 0;
+        RHIRef<RHISampler>                                                   LinearSampler      = nullptr;
+        RHIRef<RHISampler>                                                   AnisotropicSampler = nullptr;
+        Uint32                                                               DrawCount          = 0;
     };
 
     [[nodiscard]] static auto BuildAttachments(const Parameter& Params) -> RHIGraphicsAttachments {

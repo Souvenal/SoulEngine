@@ -76,11 +76,11 @@ export class VulkanGraphicsPipeline final : public RHIGraphicsPipeline {
     }
 
   private:
-    VulkanPipelineLayout   m_Layout;
+    VulkanPipelineLayout     m_Layout;
     RHIVertexInputLayoutDesc m_VertexInputLayout = {};
-    vk::raii::Pipeline     m_VkPipeline   = nullptr;
-    std::vector<RHIFormat> m_ColorFormats = {};
-    RHIFormat              m_DepthFormat  = RHIFormat::Unknown;
+    vk::raii::Pipeline       m_VkPipeline        = nullptr;
+    std::vector<RHIFormat>   m_ColorFormats      = {};
+    RHIFormat                m_DepthFormat       = RHIFormat::Unknown;
 };
 
 // VulkanComputePipeline — concrete Vulkan compute pipeline.

@@ -37,17 +37,17 @@ export class SelectionMaskPass {
     }
 
     struct Parameter {
-        RGTextureView<RHITextureUsage::RenderTarget, RHIAccess::Write> Mask;
-        RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>         SelectedInstances;
+        RGTextureView<RHITextureUsage::RenderTarget, RHIAccess::Write>       Mask;
+        RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>               SelectedInstances;
         std::vector<RGBufferView<RHIBufferUsage::Indirect, RHIAccess::Read>> SelectedIndirectBuffers = {};
-        RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>         GeometryTable;
-        RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>         MaterialTable;
-        RGBufferView<RHIBufferUsage::Constant, RHIAccess::Read>        FrameBuffer;
-        RGBufferView<RHIBufferUsage::Constant, RHIAccess::Read>        ViewBuffer;
+        RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>               GeometryTable;
+        RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>               MaterialTable;
+        RGBufferView<RHIBufferUsage::Constant, RHIAccess::Read>              FrameBuffer;
+        RGBufferView<RHIBufferUsage::Constant, RHIAccess::Read>              ViewBuffer;
         std::vector<RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>>  AttributeBuffers = {};
         std::vector<RGBufferView<RHIBufferUsage::Index, RHIAccess::Read>>    IndexBuffers     = {};
-        RHIRef<RHISampler>                                             LinearSampler = nullptr;
-        Uint32                                                         DrawCount     = 0;
+        RHIRef<RHISampler>                                                   LinearSampler    = nullptr;
+        Uint32                                                               DrawCount        = 0;
     };
 
     [[nodiscard]] static auto BuildAttachments(const Parameter& Params) -> RHIGraphicsAttachments {

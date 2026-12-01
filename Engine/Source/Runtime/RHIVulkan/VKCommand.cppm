@@ -51,8 +51,8 @@ export class VulkanGraphicsCmdVisitor final {
 
     vk::raii::CommandBuffer&      m_Buf;
     const VulkanGraphicsPipeline& m_Pipeline;
-    std::optional<ErrorMessage> m_Error       = std::nullopt;
-    bool                        m_IsRendering = true;
+    std::optional<ErrorMessage>   m_Error       = std::nullopt;
+    bool                          m_IsRendering = true;
 };
 
 export class VulkanComputeCmdVisitor final {
