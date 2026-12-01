@@ -10,6 +10,7 @@ import std;
 
 import RHIVulkan.Context;
 import RHIVulkan.Debug;
+import RHIVulkan.Types;
 
 namespace SoulEngine {
 
@@ -172,6 +173,7 @@ auto VulkanRingBuffer::CreateInstance(Uint64 Capacity) -> std::expected<UPtr<Ins
     if (m_Usage & vk::BufferUsageFlagBits::eShaderDeviceAddress)
         Out->BaseAddress = m_Context->GetDevice().getBufferAddress(vk::BufferDeviceAddressInfo{.buffer = Out->Buffer});
 
+    Out->BufferId = AllocateVulkanObjectId();
     m_Context->GetDebugUtils().SetObjectName(Out->Buffer, m_Name);
     return Out;
 }
@@ -181,6 +183,7 @@ auto VulkanRingBuffer::TryPlace(Instance& I, Uint64 Aligned, Uint64 Size, Uint64
     if (NewHead == I.Tail)
         return std::nullopt;
     const RingAllocation Result{.Buffer        = I.Buffer,
+                                .BufferId      = I.BufferId,
                                 .MappedData    = I.Mapped ? I.Mapped + At : nullptr,
                                 .Offset        = At,
                                 .Size          = Size,

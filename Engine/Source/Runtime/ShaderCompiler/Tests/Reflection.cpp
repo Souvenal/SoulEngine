@@ -38,11 +38,13 @@ class ReflectionTest : public ::testing::Test {
             "ReflectionExplicitLocation.slang",
             "ReflectionSystemValueOnly.slang",
             "ReflectionPushConstantsAndResources.slang",
+            "ReflectionPushConstantNames.slang",
             "ReflectionExplicitDescriptorSet.slang",
             "ReflectionRuntimeParameterBlock.slang",
             "ReflectionStructResourceField.slang",
             "ReflectionNestedParameterBlock.slang",
             "ReflectionFixedArray.slang",
+            "ReflectionShaderDefines.slang",
         };
 
         for (StringView Fixture : Fixtures) {
@@ -175,26 +177,32 @@ TEST_F(ReflectionTest, ResourceBindings) {
 
     const auto& R = Result->Reflection;
 
+    ASSERT_EQ(R.BindingSets.size(), 1U);
+    const auto& Set = R.BindingSets.front();
+    ASSERT_EQ(Set.SetIndex, 0U);
+    ASSERT_EQ(Set.Bindings.size(), 3U);
+
+    // Binding order follows the declared slots.
+    const auto& Buffer  = Set.Bindings[0];
+    const auto& Texture = Set.Bindings[1];
+    const auto& Sampler = Set.Bindings[2];
+
     // ConstantBuffer<float4> [[vk::binding(0, 0)]]
-    auto It =
-        std::ranges::find_if(R.Bindings, [](const ShaderBinding& B) { return B.Set == 0 && B.BindingIndex == 0; });
-    ASSERT_NE(It, R.Bindings.end());
-    EXPECT_EQ(It->ParameterPath, "g_cb");
-    EXPECT_EQ(It->Type, ShaderResourceType::ConstantBuffer);
-    EXPECT_EQ(It->ArrayCount, 1U);
+    EXPECT_EQ(Buffer.BindingIndex, 0U);
+    EXPECT_EQ(Buffer.ParameterPath, "g_cb");
+    EXPECT_EQ(Buffer.Type, ShaderResourceType::ConstantBuffer);
+    EXPECT_EQ(Buffer.ArrayCount, 1U);
 
     // Texture2D<float4> [[vk::binding(1, 0)]]
-    It = std::ranges::find_if(R.Bindings, [](const ShaderBinding& B) { return B.Set == 0 && B.BindingIndex == 1; });
-    ASSERT_NE(It, R.Bindings.end());
-    EXPECT_EQ(It->ParameterPath, "g_tex");
-    EXPECT_EQ(It->Type, ShaderResourceType::Texture);
-    EXPECT_EQ(It->Access, ShaderBindingAccess::Read);
+    EXPECT_EQ(Texture.BindingIndex, 1U);
+    EXPECT_EQ(Texture.ParameterPath, "g_tex");
+    EXPECT_EQ(Texture.Type, ShaderResourceType::Texture);
+    EXPECT_EQ(Texture.Access, ShaderBindingAccess::Read);
 
     // SamplerState [[vk::binding(2, 0)]]
-    It = std::ranges::find_if(R.Bindings, [](const ShaderBinding& B) { return B.Set == 0 && B.BindingIndex == 2; });
-    ASSERT_NE(It, R.Bindings.end());
-    EXPECT_EQ(It->ParameterPath, "g_sam");
-    EXPECT_EQ(It->Type, ShaderResourceType::Sampler);
+    EXPECT_EQ(Sampler.BindingIndex, 2U);
+    EXPECT_EQ(Sampler.ParameterPath, "g_sam");
+    EXPECT_EQ(Sampler.Type, ShaderResourceType::Sampler);
 }
 
 TEST_F(ReflectionTest, ExplicitDescriptorSet) {
@@ -202,11 +210,14 @@ TEST_F(ReflectionTest, ExplicitDescriptorSet) {
     ASSERT_TRUE(Result.has_value()) << Result.error().ToString();
 
     const auto& R = Result->Reflection;
-    auto It = std::ranges::find_if(R.Bindings, [](const ShaderBinding& B) { return B.ParameterPath == "g_scene"; });
-    ASSERT_NE(It, R.Bindings.end());
-    EXPECT_EQ(It->Set, 2U);
-    EXPECT_EQ(It->BindingIndex, 3U);
-    EXPECT_EQ(It->Type, ShaderResourceType::ConstantBuffer);
+    ASSERT_EQ(R.BindingSets.size(), 1U);
+    const auto& Set = R.BindingSets.front();
+    ASSERT_EQ(Set.SetIndex, 2U);
+    ASSERT_EQ(Set.Bindings.size(), 1U);
+    const auto& Binding = Set.Bindings.front();
+    EXPECT_EQ(Binding.ParameterPath, "g_scene");
+    EXPECT_EQ(Binding.BindingIndex, 3U);
+    EXPECT_EQ(Binding.Type, ShaderResourceType::ConstantBuffer);
 }
 
 TEST_F(ReflectionTest, RuntimeParameterBlockBindingPaths) {
@@ -214,43 +225,37 @@ TEST_F(ReflectionTest, RuntimeParameterBlockBindingPaths) {
     ASSERT_TRUE(Result.has_value()) << Result.error().ToString();
 
     const auto& R = Result->Reflection;
-    ASSERT_EQ(R.Bindings.size(), 5UL);
+    ASSERT_EQ(R.BindingSets.size(), 3U);
+    const auto& FrameView = R.BindingSets[0];
+    const auto& Samplers  = R.BindingSets[1];
+    const auto& Textures  = R.BindingSets[2];
+    ASSERT_EQ(FrameView.SetIndex, 0U);
+    ASSERT_EQ(Samplers.SetIndex, 1U);
+    ASSERT_EQ(Textures.SetIndex, 2U);
+    ASSERT_EQ(FrameView.Bindings.size(), 2U);
+    ASSERT_EQ(Samplers.Bindings.size(), 2U);
+    ASSERT_EQ(Textures.Bindings.size(), 1U);
 
-    auto It =
-        std::ranges::find_if(R.Bindings, [](const ShaderBinding& B) { return B.ParameterPath == "g_frameView.frame"; });
-    ASSERT_NE(It, R.Bindings.end());
-    EXPECT_EQ(It->Set, 0U);
-    EXPECT_EQ(It->BindingIndex, 0U);
-    EXPECT_EQ(It->Type, ShaderResourceType::ConstantBuffer);
+    EXPECT_EQ(FrameView.Bindings[0].ParameterPath, "g_frameView.frame");
+    EXPECT_EQ(FrameView.Bindings[0].BindingIndex, 0U);
+    EXPECT_EQ(FrameView.Bindings[0].Type, ShaderResourceType::ConstantBuffer);
+    EXPECT_EQ(FrameView.Bindings[1].ParameterPath, "g_frameView.view");
+    EXPECT_EQ(FrameView.Bindings[1].BindingIndex, 1U);
+    EXPECT_EQ(FrameView.Bindings[1].Type, ShaderResourceType::ConstantBuffer);
 
-    It = std::ranges::find_if(R.Bindings, [](const ShaderBinding& B) { return B.ParameterPath == "g_frameView.view"; });
-    ASSERT_NE(It, R.Bindings.end());
-    EXPECT_EQ(It->Set, 0U);
-    EXPECT_EQ(It->BindingIndex, 1U);
-    EXPECT_EQ(It->Type, ShaderResourceType::ConstantBuffer);
+    EXPECT_EQ(Samplers.Bindings[0].ParameterPath, "g_samplers.uSamplerLinear");
+    EXPECT_EQ(Samplers.Bindings[0].BindingIndex, 0U);
+    EXPECT_EQ(Samplers.Bindings[0].Type, ShaderResourceType::Sampler);
+    EXPECT_EQ(Samplers.Bindings[1].ParameterPath, "g_samplers.uSamplerAniso");
+    EXPECT_EQ(Samplers.Bindings[1].BindingIndex, 1U);
+    EXPECT_EQ(Samplers.Bindings[1].Type, ShaderResourceType::Sampler);
 
-    It = std::ranges::find_if(R.Bindings,
-                              [](const ShaderBinding& B) { return B.ParameterPath == "g_samplers.uSamplerLinear"; });
-    ASSERT_NE(It, R.Bindings.end());
-    EXPECT_EQ(It->Set, 1U);
-    EXPECT_EQ(It->BindingIndex, 0U);
-    EXPECT_EQ(It->Type, ShaderResourceType::Sampler);
-
-    It = std::ranges::find_if(R.Bindings,
-                              [](const ShaderBinding& B) { return B.ParameterPath == "g_samplers.uSamplerAniso"; });
-    ASSERT_NE(It, R.Bindings.end());
-    EXPECT_EQ(It->Set, 1U);
-    EXPECT_EQ(It->BindingIndex, 1U);
-    EXPECT_EQ(It->Type, ShaderResourceType::Sampler);
-
-    It = std::ranges::find_if(R.Bindings,
-                              [](const ShaderBinding& B) { return B.ParameterPath == "g_textures.uTextures"; });
-    ASSERT_NE(It, R.Bindings.end());
-    EXPECT_EQ(It->Set, 2U);
-    EXPECT_EQ(It->BindingIndex, 0U);
-    EXPECT_EQ(It->Type, ShaderResourceType::Texture);
-    EXPECT_EQ(It->Access, ShaderBindingAccess::Read);
-    EXPECT_EQ(It->ArrayCount, kShaderReflectionArrayUnboundedSize);
+    const auto& Texture = Textures.Bindings.front();
+    EXPECT_EQ(Texture.ParameterPath, "g_textures.uTextures");
+    EXPECT_EQ(Texture.BindingIndex, 0U);
+    EXPECT_EQ(Texture.Type, ShaderResourceType::Texture);
+    EXPECT_EQ(Texture.Access, ShaderBindingAccess::Read);
+    EXPECT_EQ(Texture.ArrayCount, kShaderReflectionArrayUnboundedSize);
 }
 
 TEST_F(ReflectionTest, FixedSizeArrayBindingCount) {
@@ -259,16 +264,18 @@ TEST_F(ReflectionTest, FixedSizeArrayBindingCount) {
 
     const auto& R = Result->Reflection;
 
-    auto It = std::ranges::find_if(R.Bindings,
+    ASSERT_EQ(R.BindingSets.size(), 1U);
+    const auto& Bindings = R.BindingSets.front().Bindings;
+    auto It = std::ranges::find_if(Bindings,
                                    [](const ShaderBinding& B) { return B.ParameterPath == "g_params.uFixedTextures"; });
-    ASSERT_NE(It, R.Bindings.end());
+    ASSERT_NE(It, Bindings.end());
     EXPECT_EQ(It->Type, ShaderResourceType::Texture);
     EXPECT_EQ(It->Access, ShaderBindingAccess::Read);
     EXPECT_EQ(It->ArrayCount, 4U);
 
     // Scalar members of the same block stay scalar.
-    It = std::ranges::find_if(R.Bindings, [](const ShaderBinding& B) { return B.ParameterPath == "g_params.frame"; });
-    ASSERT_NE(It, R.Bindings.end());
+    It = std::ranges::find_if(Bindings, [](const ShaderBinding& B) { return B.ParameterPath == "g_params.frame"; });
+    ASSERT_NE(It, Bindings.end());
     EXPECT_EQ(It->ArrayCount, 1U);
 }
 
@@ -277,30 +284,31 @@ TEST_F(ReflectionTest, StructResourceFieldBindingPaths) {
     ASSERT_TRUE(Result.has_value()) << Result.error().ToString();
 
     const auto& R = Result->Reflection;
-    ASSERT_EQ(R.Bindings.size(), 3UL);
+    ASSERT_EQ(R.BindingSets.size(), 1U);
+    const auto& Set = R.BindingSets.front();
+    ASSERT_EQ(Set.SetIndex, 0U);
+    ASSERT_EQ(Set.Bindings.size(), 3UL);
 
     // Direct resource field on the block struct.
-    auto It =
-        std::ranges::find_if(R.Bindings, [](const ShaderBinding& B) { return B.ParameterPath == "g_draw.instances"; });
-    ASSERT_NE(It, R.Bindings.end());
-    EXPECT_EQ(It->Set, 0U);
+    auto It = std::ranges::find_if(Set.Bindings,
+                                   [](const ShaderBinding& B) { return B.ParameterPath == "g_draw.instances"; });
+    ASSERT_NE(It, Set.Bindings.end());
     EXPECT_EQ(It->BindingIndex, 0U);
     EXPECT_EQ(It->Type, ShaderResourceType::StorageBuffer);
 
     // Resource wrapped in a plain struct facade: the binding path and descriptor slot come from the private
     // inner member.
-    It = std::ranges::find_if(R.Bindings,
+    It = std::ranges::find_if(Set.Bindings,
                               [](const ShaderBinding& B) { return B.ParameterPath == "g_draw.geometryTable.records"; });
-    ASSERT_NE(It, R.Bindings.end());
-    EXPECT_EQ(It->Set, 0U);
+    ASSERT_NE(It, Set.Bindings.end());
     EXPECT_EQ(It->BindingIndex, 1U);
     EXPECT_EQ(It->Type, ShaderResourceType::StorageBuffer);
     EXPECT_EQ(It->ArrayCount, 1U);
 
     // A direct resource after a struct facade still gets its own slot.
-    It = std::ranges::find_if(R.Bindings, [](const ShaderBinding& B) { return B.ParameterPath == "g_draw.materials"; });
-    ASSERT_NE(It, R.Bindings.end());
-    EXPECT_EQ(It->Set, 0U);
+    It = std::ranges::find_if(Set.Bindings,
+                              [](const ShaderBinding& B) { return B.ParameterPath == "g_draw.materials"; });
+    ASSERT_NE(It, Set.Bindings.end());
     EXPECT_EQ(It->BindingIndex, 2U);
     EXPECT_EQ(It->Type, ShaderResourceType::StorageBuffer);
 }
@@ -322,7 +330,49 @@ TEST_F(ReflectionTest, PushConstants) {
 
     // PushData has float4 + float = 16 + 4 = 20 bytes. Slang may report a compacted size via push-constant
     // layout; accept any non-zero size as meaningful.
-    ASSERT_FALSE(R.PushConstants.empty());
-    EXPECT_EQ(R.PushConstants[0].Offset, 0U);
-    EXPECT_GT(R.PushConstants[0].Size, 0U) << "Push constant range should have a non-zero byte size";
+    ASSERT_EQ(R.PushConstants.size(), 1U);
+    const auto Push = R.FindPushConstant("push");
+    ASSERT_TRUE(Push.has_value());
+    const auto& Parameter = Push->get();
+    EXPECT_EQ(Parameter.ParameterPath, "push");
+    EXPECT_EQ(Parameter.Offset, 0U);
+    EXPECT_GT(Parameter.Size, 0U) << "Push constant range should have a non-zero byte size";
+}
+
+TEST_F(ReflectionTest, RejectsDuplicatePushConstantPathAcrossStages) {
+    const auto Source    = ShaderPath("ReflectionPushConstantNames.slang");
+    const auto Duplicate = CompileGraphicsForReflection(Source, "VertexMain", "FragmentDuplicateName");
+    ASSERT_FALSE(Duplicate.has_value());
+    const auto Message = Duplicate.error().ToString();
+    EXPECT_NE(Message.find("Duplicate push-constant parameter path 'push'"), String::npos) << Message;
+
+    const auto Unique = CompileGraphicsForReflection(Source, "VertexMain", "FragmentUniqueName");
+    ASSERT_TRUE(Unique.has_value()) << Unique.error().ToString();
+    EXPECT_TRUE(Unique->Reflection.FindPushConstant("push"));
+    EXPECT_TRUE(Unique->Reflection.FindPushConstant("color"));
+    EXPECT_FALSE(Unique->Reflection.FindPushConstant("missing"));
+}
+
+TEST_F(ReflectionTest, ShaderDefinesChangeLinkedProgramReflection) {
+    const Path                Source = ShaderPath("ReflectionShaderDefines.slang");
+    const GraphicsCompileDesc Base{
+        .Vertex   = {.SourcePath = Source, .EntryPoint = "VertexMain"},
+        .Fragment = {.SourcePath = Source, .EntryPoint = "FragmentMain"},
+    };
+    auto Default = ShaderCompiler::Get().CompileGraphics(Base);
+    ASSERT_TRUE(Default.has_value()) << Default.error().ToString();
+    EXPECT_TRUE(Default->Reflection.BindingSets.empty());
+
+    auto Variant             = Base;
+    Variant.Fragment.Defines = {{"USE_TEXTURE", "1"}};
+    auto WithTexture         = ShaderCompiler::Get().CompileGraphics(Variant);
+    ASSERT_TRUE(WithTexture.has_value()) << WithTexture.error().ToString();
+    ASSERT_EQ(WithTexture->Reflection.BindingSets.size(), 1U);
+    ASSERT_EQ(WithTexture->Reflection.BindingSets.front().Bindings.size(), 1U);
+    EXPECT_EQ(WithTexture->Reflection.BindingSets.front().Bindings.front().ParameterPath, "g_texture");
+
+    Variant.Vertex.Defines = {{"USE_TEXTURE", "0"}};
+    auto Conflict          = ShaderCompiler::Get().CompileGraphics(Variant);
+    ASSERT_FALSE(Conflict.has_value());
+    EXPECT_NE(Conflict.error().ToString().find("USE_TEXTURE"), String::npos);
 }

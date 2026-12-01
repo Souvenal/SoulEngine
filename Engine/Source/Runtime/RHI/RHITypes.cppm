@@ -88,6 +88,8 @@ export enum class RHIFormat : Uint8 {
     D32_SFLOAT          = 11,
     D24_UNORM_S8_UINT   = 12,
     D32_SFLOAT_S8_UINT  = 13,
+    R8G8B8A8_SRGB       = 14,
+    B8G8R8A8_SRGB       = 15,
 };
 
 export struct RHIVertexInputAttributeDesc {
@@ -341,13 +343,16 @@ export class RHITexture : public RHIObject {
     auto operator=(RHITexture&&) -> RHITexture&      = delete;
     virtual ~RHITexture()                            = default;
 
-    [[nodiscard]] auto GetWidth() const noexcept -> Uint32 {
+    /// @brief Returns the texture width in texels.
+    [[nodiscard]] virtual auto GetWidth() const noexcept -> Uint32 {
         return m_Width;
     }
-    [[nodiscard]] auto GetHeight() const noexcept -> Uint32 {
+    /// @brief Returns the texture height in texels.
+    [[nodiscard]] virtual auto GetHeight() const noexcept -> Uint32 {
         return m_Height;
     }
-    [[nodiscard]] auto GetFormat() const noexcept -> RHIFormat {
+    /// @brief Returns the texture format.
+    [[nodiscard]] virtual auto GetFormat() const noexcept -> RHIFormat {
         return m_Format;
     }
     [[nodiscard]] auto GetUsage() const noexcept -> RHITextureUsage {
@@ -463,6 +468,11 @@ export struct RHITextureView {
     RHIAccess           Access  = RHIAccess::Read;
     RHITextureUsage     Usage   = RHITextureUsage::None;
     RHISubresourceRange Range   = {};
+
+    /// @brief True when the underlying texture reference is Ready.
+    [[nodiscard]] explicit operator bool() const noexcept {
+        return static_cast<bool>(Texture);
+    }
 };
 
 /// @brief Buffer counterpart: (buffer, usage, offset, range, access).
@@ -472,6 +482,11 @@ export struct RHIBufferView {
     RHIBufferUsage    Usage  = RHIBufferUsage::Unknown;
     Uint64            Offset = 0;
     Uint64            Range  = kRHIWholeBuffer;
+
+    /// @brief True when the underlying buffer reference is Ready.
+    [[nodiscard]] explicit operator bool() const noexcept {
+        return static_cast<bool>(Buffer);
+    }
 };
 
 /// @brief Degenerate sampler view: identity only.
@@ -512,8 +527,7 @@ export struct RHIDepthAttachmentDesc {
     bool                      Clear      = true;
 };
 
-/// @brief Fixed rendering attachments owned by one graphics pass — the pass
-/// execution context, traveling with IRHIPass rather than any RHICommand.
+/// @brief Fixed rendering attachments for one graphics pass.
 export struct RHIGraphicsAttachments {
     std::vector<RHIColorAttachmentDesc>   ColorAttachments = {};
     std::optional<RHIDepthAttachmentDesc> DepthAttachment  = std::nullopt;
@@ -527,10 +541,7 @@ export struct RHIGraphicsAttachments {
 // access-widening or layout axis. The stage schema is a fine-grained bit mask (D3D12 barrier-state shape) so
 // precision upgrades are mapping-table data changes, not schema changes.
 
-/// @brief Pipeline-stage mask of one endpoint of a resource state.
-///
-/// The initial mapping table only ever produces coarse values (AllGraphics for shader accesses in graphics
-/// passes); precise stages (VertexShader vs FragmentShader) are reserved for future per-view stage hints.
+/// @brief Pipeline-stage mask for a resource state, including individual stages and stage groups.
 export enum class RHISyncStage : Uint32 {
     None                  = 0,
     VertexShader          = 1 << 0,
@@ -541,10 +552,9 @@ export enum class RHISyncStage : Uint32 {
     ColorAttachmentOutput = 1 << 5,
     EarlyFragmentTests    = 1 << 6,
     LateFragmentTests     = 1 << 7,
-    Transfer              = 1 << 8,
+    AllTransfer           = 1 << 8,
     Host                  = 1 << 9,
-    AllGraphics           = VertexShader | FragmentShader | DrawIndirect | ColorAttachmentOutput | EarlyFragmentTests |
-        LateFragmentTests,
+    AllGraphics           = 1 << 10,
 };
 
 /// @brief A dst-only state requirement for one buffer: "the pass needs this

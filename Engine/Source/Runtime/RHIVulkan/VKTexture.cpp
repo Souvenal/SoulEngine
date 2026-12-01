@@ -20,13 +20,18 @@ import RHIVulkan.Staging;
 
 namespace SoulEngine {
 
-VulkanTexture::VulkanTexture(String Name, const RHITextureDesc& Desc) : RHITexture(std::move(Name), Desc) {}
+VulkanTexture::VulkanTexture(String Name, const RHITextureDesc& Desc, AllocatedTextureProp Prop)
+    : RHITexture(std::move(Name), Desc), m_Prop(std::move(Prop)) {}
+
+VulkanTexture::VulkanTexture(String Name, const RHITextureDesc& Desc, BackBufferTextureProp Prop)
+    : RHITexture(std::move(Name), Desc), m_Prop(Prop) {}
 
 VulkanTexture::~VulkanTexture() {
-    if (m_ImageTracker && m_Image)
-        m_ImageTracker->Forget(m_Image);
-    if (m_Allocation)
-        m_DeferredQueue->Enqueue(m_Image, m_Allocation);
+    // The swapchain retires borrowed images and views as a group.
+    if (const auto* Prop = std::get_if<AllocatedTextureProp>(&m_Prop)) {
+        Prop->ImageTracker->Forget(Prop->Image);
+        Prop->DeferredQueue->Enqueue(Prop->Image, Prop->Allocation);
+    }
 }
 
 auto VulkanTexture::Create(const VulkanResourceContext& Context, StringView Name, const RHITextureDesc& Desc)
@@ -146,6 +151,9 @@ auto VulkanTexture::Create(const VulkanResourceContext& Context, StringView Name
         };
         auto MipViewRes = Context.GetDevice().createImageView(MipViewCI);
         if (MipViewRes.result != vk::Result::eSuccess) {
+            // Release the views already created before freeing their backing image.
+            MipViews.clear();
+            ViewRes.value.clear();
             vmaDestroyImage(Context.GetAllocator(), RawImage, RawAlloc);
             return std::unexpected(
                 ErrorMessage(Format("VulkanTexture::Create: vkCreateImageView failed for mip {}", Mip)));
@@ -156,31 +164,54 @@ auto VulkanTexture::Create(const VulkanResourceContext& Context, StringView Name
 
     // The tracker stores no image metadata: transition call sites resolve concrete ranges from their
     // payloads, and destruction Forget()s the subresource states on the RHI thread. Creation touches nothing.
-    auto Out             = std::make_unique<VulkanTexture>(String(Name), Desc);
-    Out->m_Allocator     = Context.GetAllocator();
-    Out->m_DeferredQueue = &Context.GetDeferredDeletionQueue();
-    Out->m_ImageTracker  = &Context.GetImageTracker();
-    Out->m_Image         = VkImage;
-    Out->m_Allocation    = RawAlloc;
-    Out->m_ImageView     = std::move(ViewRes.value);
-    Out->m_MipViews      = std::move(MipViews);
+    Context.GetDebugUtils().SetObjectName(VkImage, Format("{}#Image", Name));
+    Context.GetDebugUtils().SetObjectName(*ViewRes.value, Format("{}#ImageView", Name));
+    return std::make_unique<VulkanTexture>(String(Name),
+                                           Desc,
+                                           AllocatedTextureProp{
+                                               .Image         = VkImage,
+                                               .Allocation    = RawAlloc,
+                                               .ImageView     = std::move(ViewRes.value),
+                                               .MipViews      = std::move(MipViews),
+                                               .ImageTracker  = &Context.GetImageTracker(),
+                                               .DeferredQueue = &Context.GetDeferredDeletionQueue(),
+                                           });
+}
 
-    Context.GetDebugUtils().SetObjectName(Out->m_Image, Format("{}#Image", Out->GetName()));
-    Context.GetDebugUtils().SetObjectName(Out->GetVkImageView(), Format("{}#ImageView", Out->GetName()));
+auto VulkanTexture::GetWidth() const noexcept -> Uint32 {
+    if (const auto BackBuffer = GetProp<BackBufferTextureProp>())
+        return BackBuffer->get().Swapchain.get().GetExtent().width;
+    return RHITexture::GetWidth();
+}
 
-    return Out;
+auto VulkanTexture::GetHeight() const noexcept -> Uint32 {
+    if (const auto BackBuffer = GetProp<BackBufferTextureProp>())
+        return BackBuffer->get().Swapchain.get().GetExtent().height;
+    return RHITexture::GetHeight();
+}
+
+auto VulkanTexture::GetFormat() const noexcept -> RHIFormat {
+    if (const auto BackBuffer = GetProp<BackBufferTextureProp>())
+        return ToRHIFormat(BackBuffer->get().Swapchain.get().GetFormat().format);
+    return RHITexture::GetFormat();
 }
 
 auto VulkanTexture::GetVkImage() const -> vk::Image {
-    return m_Image;
+    if (const auto* Prop = std::get_if<AllocatedTextureProp>(&m_Prop))
+        return Prop->Image;
+    return std::get<BackBufferTextureProp>(m_Prop).Swapchain.get().GetCurrentImage();
 }
 
 auto VulkanTexture::GetVkImageView() const -> vk::ImageView {
-    return *m_ImageView;
+    if (const auto* Prop = std::get_if<AllocatedTextureProp>(&m_Prop))
+        return *Prop->ImageView;
+    return std::get<BackBufferTextureProp>(m_Prop).Swapchain.get().GetCurrentImageView();
 }
 
 auto VulkanTexture::GetVkImageView(Uint32 Mip) const -> vk::ImageView {
-    return *m_MipViews[Mip];
+    if (const auto* Prop = std::get_if<AllocatedTextureProp>(&m_Prop))
+        return *Prop->MipViews[Mip];
+    return GetVkImageView();
 }
 
 auto VulkanTextureManager::Create(const VulkanResourceContext& Context, VulkanStagingBelt& Staging)

@@ -41,10 +41,10 @@ struct ReflectionCursor {
 };
 
 struct ReflectionSinks {
-    slang::ShaderReflection*                   ProgramLayout           = nullptr;
-    std::vector<ShaderBinding>*                Bindings                = nullptr;
-    std::vector<ShaderPushConstantRange>*      PushConstants           = nullptr;
-    std::vector<ShaderSpecializationConstant>* SpecializationConstants = nullptr;
+    slang::ShaderReflection*                      ProgramLayout           = nullptr;
+    std::map<Uint32, std::vector<ShaderBinding>>* BindingsBySet           = nullptr;
+    std::vector<ShaderPushConstant>*              PushConstants           = nullptr;
+    std::vector<ShaderSpecializationConstant>*    SpecializationConstants = nullptr;
 };
 
 enum class ReflectionVisitMode {
@@ -80,17 +80,16 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
     return static_cast<Uint32>(ElementCount);
 }
 
-[[nodiscard]] auto EmitPushConstantRange(slang::VariableLayoutReflection* Var,
-                                         size_t                           Base,
-                                         slang::ParameterCategory         Category,
-                                         const String&                    Path,
-                                         ReflectionSinks&                 Sinks) -> std::expected<void, ErrorMessage> {
+/// @brief Records the byte range of a uniquely named push-constant parameter.
+[[nodiscard]] auto EmitPushConstantParameter(slang::VariableLayoutReflection* Var,
+                                             size_t                           Base,
+                                             slang::ParameterCategory         Category,
+                                             const String&                    Path,
+                                             ReflectionSinks& Sinks) -> std::expected<void, ErrorMessage> {
     auto* TypeLayout = Var->getTypeLayout();
     if (!TypeLayout)
         return {};
 
-    // Push constants are not descriptor bindings. Keep them as byte ranges so the Vulkan backend can build
-    // pipeline-layout push-constant ranges.
     const auto Offset = Var->getOffset(Category);
     const auto Size   = TypeLayout->getSize(Category);
     if (Offset == SLANG_UNKNOWN_SIZE || Size == SLANG_UNKNOWN_SIZE || Size == SLANG_UNBOUNDED_SIZE) {
@@ -98,9 +97,18 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
             ErrorMessage(Format("Push-constant parameter '{}' has an unsupported layout in reflection", Path)));
     }
 
-    Sinks.PushConstants->push_back(ShaderPushConstantRange{
-        .Offset = static_cast<Uint32>(Base + Offset),
-        .Size   = static_cast<Uint32>(Size),
+    if (Size == 0)
+        return {};
+
+    // Global and entry-point parameters share one path namespace in the compiled program.
+    if (std::ranges::contains(*Sinks.PushConstants, Path, &ShaderPushConstant::ParameterPath))
+        return std::unexpected(
+            ErrorMessage(Format("Duplicate push-constant parameter path '{}' in the linked shader program", Path)));
+
+    Sinks.PushConstants->push_back({
+        .ParameterPath = Path,
+        .Offset        = static_cast<Uint32>(Base + Offset),
+        .Size          = static_cast<Uint32>(Size),
     });
     return {};
 }
@@ -122,19 +130,20 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
             ErrorMessage(Format("Specialization constant '{}' has an unsupported scalar type", Path)));
 
     std::optional<Int64> DefaultValue = std::nullopt;
-    if (ScalarType != ShaderScalarType::Float32) {
-        // Slang exposes integer/bool defaults through the integer getter on the variable (not its layout);
-        // float has no SDK getter and stays empty.
+    if (ScalarType != ShaderScalarType::Float16 && ScalarType != ShaderScalarType::Float32 &&
+        ScalarType != ShaderScalarType::Float64) {
+        // Slang's signed integer getter supplies integer and boolean defaults in the Int64 range.
         Int64 Value = 0;
-        if (auto* Variable = Var->getVariable(); Variable && SLANG_SUCCEEDED(Variable->getDefaultValueInt(&Value)))
+        if (auto* Variable = Var->getVariable(); Variable && SLANG_SUCCEEDED(Variable->getDefaultValueInt(&Value)) &&
+                                                 (ScalarType != ShaderScalarType::Uint64 || Value >= 0))
             DefaultValue = Value;
     }
 
     Sinks.SpecializationConstants->push_back(ShaderSpecializationConstant{
-        .Name         = Path,
-        .ConstantId   = static_cast<Uint32>(ConstantId),
-        .ScalarType   = ScalarType,
-        .DefaultValue = DefaultValue,
+        .ParameterPath = Path,
+        .ConstantId    = static_cast<Uint32>(ConstantId),
+        .ScalarType    = ScalarType,
+        .DefaultValue  = DefaultValue,
     });
     return {};
 }
@@ -156,10 +165,11 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
     if (Mode == ReflectionVisitMode::PushConstantsOnly) {
         if (!HasCategory(Var, slang::ParameterCategory::Uniform))
             return {};
-        return EmitPushConstantRange(Var, Parent.UniformBase, slang::ParameterCategory::Uniform, Path, Sinks);
+        return EmitPushConstantParameter(Var, Parent.UniformBase, slang::ParameterCategory::Uniform, Path, Sinks);
     }
     if (HasCategory(Var, slang::ParameterCategory::PushConstantBuffer)) {
-        return EmitPushConstantRange(Var, Parent.PushBase, slang::ParameterCategory::PushConstantBuffer, Path, Sinks);
+        return EmitPushConstantParameter(
+            Var, Parent.PushBase, slang::ParameterCategory::PushConstantBuffer, Path, Sinks);
     }
 
     // Slang [SpecializationConstant] globals live on the SpecializationConstant category axis: the offset is
@@ -264,13 +274,15 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
             return std::unexpected(Shape.error().Append(Format("Failed to normalize shader parameter '{}'", Path)));
         }
 
-        Sinks.Bindings->emplace_back(ShaderBinding{
+        // Keep the final set coordinate on the group and the slot coordinate on the binding.
+        const auto SetIndex =
+            static_cast<Uint32>(SpaceIndex != UnknownBindingIndex ? Parent.Set + SpaceIndex : Parent.Set);
+        (*Sinks.BindingsBySet)[SetIndex].push_back(ShaderBinding{
             .ParameterPath = Path,
-            .Set = static_cast<Uint32>(SpaceIndex != UnknownBindingIndex ? Parent.Set + SpaceIndex : Parent.Set),
-            .BindingIndex = static_cast<Uint32>(Parent.BindingBase + SlotIndex),
-            .Type         = Shape->Type,
-            .Access       = Shape->Access,
-            .ArrayCount   = *ArrayCount,
+            .BindingIndex  = static_cast<Uint32>(Parent.BindingBase + SlotIndex),
+            .Type          = Shape->Type,
+            .Access        = Shape->Access,
+            .ArrayCount    = *ArrayCount,
         });
         return {};
     }
@@ -279,16 +291,17 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
 
 [[nodiscard]] auto CollectProgramInterface(slang::ShaderReflection*                      ProgramLayout,
                                            std::span<slang::EntryPointReflection* const> EntryPoints,
-                                           std::vector<ShaderBinding>&                   Bindings,
-                                           std::vector<ShaderPushConstantRange>&         PushConstants,
+                                           std::vector<ShaderBindingSet>&                BindingSets,
+                                           std::vector<ShaderPushConstant>&              PushConstants,
                                            std::vector<ShaderSpecializationConstant>&    SpecializationConstants)
     -> std::expected<void, ErrorMessage> {
     if (!ProgramLayout)
         return {};
 
-    ReflectionSinks Sinks{
+    std::map<Uint32, std::vector<ShaderBinding>> BindingsBySet;
+    ReflectionSinks                              Sinks{
         .ProgramLayout           = ProgramLayout,
-        .Bindings                = &Bindings,
+        .BindingsBySet           = &BindingsBySet,
         .PushConstants           = &PushConstants,
         .SpecializationConstants = &SpecializationConstants,
     };
@@ -317,6 +330,13 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
                 return R;
         }
     }
+
+    // Publish only populated sets, with deterministic ordering by set and binding index.
+    BindingSets.reserve(BindingsBySet.size());
+    for (auto& [SetIndex, Bindings] : BindingsBySet) {
+        std::ranges::sort(Bindings, {}, &ShaderBinding::BindingIndex);
+        BindingSets.push_back(ShaderBindingSet{.SetIndex = SetIndex, .Bindings = std::move(Bindings)});
+    }
     return {};
 }
 
@@ -327,38 +347,6 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
     if (Space == SLANG_UNKNOWN_SIZE)
         return std::nullopt;
     return static_cast<Uint32>(Space);
-}
-
-[[nodiscard]] auto MergePushConstantRanges(std::vector<ShaderPushConstantRange> Ranges)
-    -> std::vector<ShaderPushConstantRange> {
-    std::sort(Ranges.begin(),
-              Ranges.end(),
-              [](const ShaderPushConstantRange& Left, const ShaderPushConstantRange& Right) -> bool {
-                  return Left.Offset < Right.Offset;
-              });
-
-    std::vector<ShaderPushConstantRange> Merged;
-    for (const auto& Range : Ranges) {
-        if (Range.Size == 0)
-            continue;
-
-        if (Merged.empty()) {
-            Merged.push_back(Range);
-            continue;
-        }
-
-        auto&      Last    = Merged.back();
-        const auto LastEnd = Last.Offset + Last.Size;
-        const auto NextEnd = Range.Offset + Range.Size;
-        if (Range.Offset <= LastEnd) {
-            Last.Size = (std::max)(LastEnd, NextEnd) - Last.Offset;
-            continue;
-        }
-
-        Merged.push_back(Range);
-    }
-
-    return Merged;
 }
 
 [[nodiscard]] auto ExtractVertexInputsFromVarLayout(slang::VariableLayoutReflection*         VarLayout,
@@ -428,11 +416,12 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
     // Bindings and push constants come from the linked program layout so they include all graphics stages.
     // Vertex inputs come specifically from the vertex entry point because fragment inputs are interpolants,
     // not CPU vertex-buffer attributes.
-    std::vector<ShaderBinding>                Bindings;
-    std::vector<ShaderPushConstantRange>      PushConstants;
+    std::vector<ShaderBindingSet>             BindingSets;
+    std::vector<ShaderPushConstant>           PushConstants;
     std::vector<ShaderSpecializationConstant> SpecializationConstants;
     const std::array                          EntryPoints{VertexEntryPoint, FragmentEntryPoint};
-    if (auto R = CollectProgramInterface(ProgramLayout, EntryPoints, Bindings, PushConstants, SpecializationConstants);
+    if (auto R =
+            CollectProgramInterface(ProgramLayout, EntryPoints, BindingSets, PushConstants, SpecializationConstants);
         !R)
         return std::unexpected(std::move(R.error()));
 
@@ -441,8 +430,8 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
         return std::unexpected(VertexInputs.error());
 
     return ShaderReflection{
-        .Bindings                = std::move(Bindings),
-        .PushConstants           = MergePushConstantRanges(std::move(PushConstants)),
+        .BindingSets             = std::move(BindingSets),
+        .PushConstants           = std::move(PushConstants),
         .VertexInputs            = std::move(*VertexInputs),
         .SpecializationConstants = std::move(SpecializationConstants),
         .BindlessSpace           = ExtractBindlessSpace(ProgramLayout),
@@ -455,17 +444,18 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
     if (!ProgramLayout || !ComputeEntryPoint)
         return std::unexpected(ErrorMessage("Shader reflection is incomplete for a compiled entry point"));
 
-    std::vector<ShaderBinding>                Bindings;
-    std::vector<ShaderPushConstantRange>      PushConstants;
+    std::vector<ShaderBindingSet>             BindingSets;
+    std::vector<ShaderPushConstant>           PushConstants;
     std::vector<ShaderSpecializationConstant> SpecializationConstants;
     const std::array                          EntryPoints{ComputeEntryPoint};
-    if (auto R = CollectProgramInterface(ProgramLayout, EntryPoints, Bindings, PushConstants, SpecializationConstants);
+    if (auto R =
+            CollectProgramInterface(ProgramLayout, EntryPoints, BindingSets, PushConstants, SpecializationConstants);
         !R)
         return std::unexpected(std::move(R.error()));
 
     return ShaderReflection{
-        .Bindings                = std::move(Bindings),
-        .PushConstants           = MergePushConstantRanges(std::move(PushConstants)),
+        .BindingSets             = std::move(BindingSets),
+        .PushConstants           = std::move(PushConstants),
         .VertexInputs            = {},
         .SpecializationConstants = std::move(SpecializationConstants),
         .BindlessSpace           = ExtractBindlessSpace(ProgramLayout),
@@ -478,16 +468,17 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
     if (!ProgramLayout || EntryPoints.empty())
         return std::unexpected(ErrorMessage("Shader reflection is incomplete for a compiled entry point"));
 
-    std::vector<ShaderBinding>                Bindings;
-    std::vector<ShaderPushConstantRange>      PushConstants;
+    std::vector<ShaderBindingSet>             BindingSets;
+    std::vector<ShaderPushConstant>           PushConstants;
     std::vector<ShaderSpecializationConstant> SpecializationConstants;
-    if (auto R = CollectProgramInterface(ProgramLayout, EntryPoints, Bindings, PushConstants, SpecializationConstants);
+    if (auto R =
+            CollectProgramInterface(ProgramLayout, EntryPoints, BindingSets, PushConstants, SpecializationConstants);
         !R)
         return std::unexpected(std::move(R.error()));
 
     return ShaderReflection{
-        .Bindings                = std::move(Bindings),
-        .PushConstants           = MergePushConstantRanges(std::move(PushConstants)),
+        .BindingSets             = std::move(BindingSets),
+        .PushConstants           = std::move(PushConstants),
         .VertexInputs            = {},
         .SpecializationConstants = std::move(SpecializationConstants),
         .BindlessSpace           = ExtractBindlessSpace(ProgramLayout),

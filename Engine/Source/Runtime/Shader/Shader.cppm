@@ -45,16 +45,25 @@ export enum class ShaderStage : Uint16 {
     Callable      = 1 << 13,
 };
 
-/// @brief Minimal scalar-type vocabulary needed by normalized reflection.
-///
-/// TODO: Extend this if/when reflection must describe additional scalar categories such as 16-bit types or
-/// normalized integer encodings.
+/// @brief Scalar types represented in shader reflection.
 export enum class ShaderScalarType : Uint8 {
     Unknown = 0,
-    Float32 = 1,
-    Int32   = 2,
-    Uint32  = 3,
-    Bool    = 4,
+
+    Int8,
+    Int16,
+    Int32,
+    Int64,
+
+    Uint8,
+    Uint16,
+    Uint32,
+    Uint64,
+
+    Float16,
+    Float32,
+    Float64,
+
+    Bool,
 };
 
 /// @brief Minimal resource categories supported by the first reflection pass.
@@ -100,7 +109,6 @@ export struct ShaderValueType {
 export struct ShaderBinding {
     /// Shader parameter access path, e.g. "g_frame.cb"; not a resource key or file path.
     String              ParameterPath = {};
-    Uint32              Set           = 0;
     Uint32              BindingIndex  = 0;
     ShaderResourceType  Type          = ShaderResourceType::Unknown;
     /// Shader-declared access direction; samplers and acceleration structures stay Unknown.
@@ -108,21 +116,32 @@ export struct ShaderBinding {
     Uint32              ArrayCount    = 1;
 };
 
-/// @brief Reflected push-constant byte range.
-export struct ShaderPushConstantRange {
-    Uint32 Offset = 0;
-    Uint32 Size   = 0;
+/// @brief Reflected resource bindings in one descriptor set.
+export struct ShaderBindingSet {
+    Uint32                     SetIndex = 0;  ///< Set index in the compiled shader.
+    std::vector<ShaderBinding> Bindings = {}; ///< Bindings in ascending binding index order.
+
+    /// @brief Finds a resource binding by path and borrows it from this set.
+    [[nodiscard]] auto FindBinding(StringView ParameterPath) const
+        -> std::optional<std::reference_wrapper<const ShaderBinding>>;
+};
+
+/// @brief Reflected path and byte range of a push-constant parameter block.
+export struct ShaderPushConstant {
+    String ParameterPath = {};
+    Uint32 Offset        = 0; ///< Byte offset in the push-constant block.
+    Uint32 Size          = 0; ///< Size in bytes.
 };
 
 /// @brief Reflected specialization constant (Slang [SpecializationConstant]).
 ///
-/// Host code looks values up by Name; ConstantId only exists in reflection and the Vulkan layer. Defaults
-/// come from Slang's integer getter: bool/int/uint are populated, float has no SDK getter and stays nullopt.
+/// Host code looks values up by parameter path; ConstantId only exists in reflection and the Vulkan
+/// layer. Defaults reflected through Slang's signed integer getter are available when representable as Int64.
 export struct ShaderSpecializationConstant {
-    String               Name         = {};
-    Uint32               ConstantId   = 0;
-    ShaderScalarType     ScalarType   = ShaderScalarType::Unknown;
-    std::optional<Int64> DefaultValue = std::nullopt;
+    String               ParameterPath = {};
+    Uint32               ConstantId    = 0;
+    ShaderScalarType     ScalarType    = ShaderScalarType::Unknown;
+    std::optional<Int64> DefaultValue  = std::nullopt;
 };
 
 /// @brief Reflected shader-side vertex attribute requirement.
@@ -139,11 +158,23 @@ export struct ShaderVertexInputAttribute {
 
 /// @brief Normalized pipeline reflection data.
 export struct ShaderReflection {
-    std::vector<ShaderBinding>                Bindings                = {};
-    std::vector<ShaderPushConstantRange>      PushConstants           = {};
+    std::vector<ShaderBindingSet>             BindingSets             = {}; ///< Populated sets in index order.
+    std::vector<ShaderPushConstant>           PushConstants           = {};
     std::vector<ShaderVertexInputAttribute>   VertexInputs            = {};
     std::vector<ShaderSpecializationConstant> SpecializationConstants = {};
     std::optional<Uint32>                     BindlessSpace           = std::nullopt;
+
+    /// @brief Finds a resource binding by path and returns its set index and a borrowed const reference.
+    [[nodiscard]] auto FindBinding(StringView ParameterPath) const
+        -> std::optional<std::pair<Uint32, const ShaderBinding&>>;
+
+    /// @brief Finds the unique push-constant declaration for a path.
+    [[nodiscard]] auto FindPushConstant(StringView ParameterPath) const
+        -> std::optional<std::reference_wrapper<const ShaderPushConstant>>;
+
+    /// @brief Finds a specialization constant by path.
+    [[nodiscard]] auto FindSpecializationConstant(StringView ParameterPath) const
+        -> std::optional<std::reference_wrapper<const ShaderSpecializationConstant>>;
 };
 
 /// @brief Compiled shader artifact for one graphics pipeline shader combination.

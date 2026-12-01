@@ -10,16 +10,14 @@ import std;
 import RHIVulkan.Types;
 import RHIVulkan.Context;
 import RHIVulkan.Capability;
-import RHIVulkan.Swapchain;
 import RHIVulkan.Buffer;
 import RHIVulkan.Readback;
 import RHIVulkan.Pipeline;
-import RHIVulkan.RayTracingPipeline;
 import RHIVulkan.Sampler;
 import RHIVulkan.Texture;
 import RHIVulkan.Descriptor;
 import RHIVulkan.AccelerationStructure;
-import RHIVulkan.ShaderBindingSet;
+import RHIVulkan.PipelineLayout;
 import Shader;
 
 namespace SoulEngine {
@@ -39,66 +37,50 @@ namespace SoulEngine {
         Value);
 }
 
-auto VulkanCmdVisitor::BindShaderBindingSet(VulkanShaderBindingSet& BindingSet, vk::PipelineBindPoint BindPoint)
-    -> void {
-    const vk::PipelineLayout Layout = BindingSet.GetPipelineLayout();
-
-    auto State = BindingSet.CaptureBindingState();
-    if (!State) {
-        Error = State.error().Append("Failed to capture shader binding state");
-        return;
-    }
-    if (!State->DescriptorSets.empty())
-        Buf.bindDescriptorSets(BindPoint, Layout, 0, State->DescriptorSets, State->DynamicOffsets);
-    for (const auto& PushConstant : State->PushConstants) {
-        Buf.pushConstants(Layout,
-                          BindingSet.GetShaderStageFlags(),
+/// @brief Records descriptor sets and push constants prepared for the given bind point.
+auto BindShaderParameters(const vk::raii::CommandBuffer& Buf,
+                          vk::PipelineBindPoint          BindPoint,
+                          const VulkanPipelineBindings&  State) -> void {
+    if (!State.DescriptorSets.empty())
+        Buf.bindDescriptorSets(BindPoint, State.Layout, 0, State.DescriptorSets, State.DynamicOffsets);
+    for (const auto& PushConstant : State.PushConstants) {
+        Buf.pushConstants(State.Layout,
+                          State.Stages,
                           PushConstant.Offset,
                           static_cast<Uint32>(PushConstant.Data.size()),
                           PushConstant.Data.data());
     }
 }
 
+VulkanGraphicsCmdVisitor::VulkanGraphicsCmdVisitor(VulkanGraphicsCmdVisitor&& Other) noexcept
+    : m_Buf(Other.m_Buf), m_Error(std::move(Other.m_Error)), m_IsRendering(std::exchange(Other.m_IsRendering, false)) {}
+
 VulkanGraphicsCmdVisitor::~VulkanGraphicsCmdVisitor() {
     if (m_IsRendering)
-        Buf.endRendering();
+        m_Buf.endRendering();
 }
 
-VulkanGraphicsCmdVisitor::VulkanGraphicsCmdVisitor(VulkanGraphicsPipeline&       Pipeline,
-                                                   const RHIGraphicsAttachments& Attachments,
-                                                   vk::raii::CommandBuffer&      InBuffer,
-                                                   VulkanResourceContext&        InResourceContext)
-    : VulkanCmdVisitor(InBuffer, InResourceContext), m_Pipeline(Pipeline) {
-    Buf.bindPipeline(vk::PipelineBindPoint::eGraphics, Pipeline.Get());
-    auto* BindingSet = Pipeline.GetShaderBindingSet().TryGet();
-    if (BindingSet)
-        BindShaderBindingSet(static_cast<VulkanShaderBindingSet&>(*BindingSet), vk::PipelineBindPoint::eGraphics);
-    BeginRendering(Attachments);
-}
-
-auto VulkanGraphicsCmdVisitor::BeginRendering(const RHIGraphicsAttachments& Attachments) -> void {
-    if (Error || m_IsRendering)
-        return;
-
+/// @brief Validates pass attachments and begins dynamic rendering.
+[[nodiscard]] auto BeginRendering(const vk::raii::CommandBuffer& Buf,
+                                  const VulkanGraphicsPipeline&  Pipeline,
+                                  const RHIGraphicsAttachments&  Attachments) -> std::expected<void, ErrorMessage> {
     std::vector<vk::RenderingAttachmentInfo> ColorAttachments = {};
     ColorAttachments.reserve(Attachments.ColorAttachments.size());
-    m_CurrentColorFormats.clear();
-    m_CurrentColorFormats.reserve(Attachments.ColorAttachments.size());
-    m_CurrentDepthFormat = RHIFormat::Unknown;
-    Uint32 RenderWidth   = 0;
-    Uint32 RenderHeight  = 0;
+    std::vector<RHIFormat> ColorFormats;
+    ColorFormats.reserve(Attachments.ColorAttachments.size());
+    auto   DepthFormat  = RHIFormat::Unknown;
+    Uint32 RenderWidth  = 0;
+    Uint32 RenderHeight = 0;
 
     for (const auto& AttachmentDesc : Attachments.ColorAttachments) {
         auto* ColorTarget = AttachmentDesc.View.Texture.TryGet();
-        if (!ColorTarget) {
-            Error = ErrorMessage("Rendering pass color attachment is not ready");
-            return;
-        }
+        if (!ColorTarget)
+            return std::unexpected(ErrorMessage("Rendering pass color attachment is not ready"));
         const auto& ColorRT = static_cast<const VulkanTexture&>(*ColorTarget);
-        if (AttachmentDesc.Clear && std::holds_alternative<std::monostate>(AttachmentDesc.ClearValue)) {
-            Error = ErrorMessage("Rendering pass color attachment clear value is not set");
-            return;
-        }
+        if (!ColorRT.GetVkImage())
+            return std::unexpected(ErrorMessage("Rendering pass color attachment has no active image"));
+        if (AttachmentDesc.Clear && std::holds_alternative<std::monostate>(AttachmentDesc.ClearValue))
+            return std::unexpected(ErrorMessage("Rendering pass color attachment clear value is not set"));
         ColorAttachments.push_back(vk::RenderingAttachmentInfo{
             .imageView   = AttachmentDesc.View.Range.MipLevelCount == kRHIRemainingSubresources
                                ? ColorRT.GetVkImageView()
@@ -108,22 +90,20 @@ auto VulkanGraphicsCmdVisitor::BeginRendering(const RHIGraphicsAttachments& Atta
             .storeOp     = vk::AttachmentStoreOp::eStore,
             .clearValue  = vk::ClearValue{.color = ToVkClearColor(AttachmentDesc.ClearValue)},
         });
-        m_CurrentColorFormats.push_back(ColorRT.GetFormat());
+        ColorFormats.push_back(ColorRT.GetFormat());
         RenderWidth  = RenderWidth == 0 ? ColorRT.GetWidth() : (std::min)(RenderWidth, ColorRT.GetWidth());
         RenderHeight = RenderHeight == 0 ? ColorRT.GetHeight() : (std::min)(RenderHeight, ColorRT.GetHeight());
     }
-    m_CurrentRenderExtent = vk::Extent2D{RenderWidth, RenderHeight};
+    vk::Extent2D RenderExtent{RenderWidth, RenderHeight};
 
     std::optional<vk::RenderingAttachmentInfo> DepthAttachment = std::nullopt;
     if (Attachments.DepthAttachment.has_value()) {
         auto* DepthTarget = Attachments.DepthAttachment->View.Texture.TryGet();
-        if (!DepthTarget) {
-            Error = ErrorMessage("Rendering pass depth attachment is not ready");
-            return;
-        }
-        auto& VkDepthRT      = static_cast<const VulkanTexture&>(*DepthTarget);
-        m_CurrentDepthFormat = VkDepthRT.GetFormat();
-        DepthAttachment      = vk::RenderingAttachmentInfo{
+        if (!DepthTarget)
+            return std::unexpected(ErrorMessage("Rendering pass depth attachment is not ready"));
+        const auto& VkDepthRT = static_cast<const VulkanTexture&>(*DepthTarget);
+        DepthFormat           = VkDepthRT.GetFormat();
+        DepthAttachment       = vk::RenderingAttachmentInfo{
             .imageView   = Attachments.DepthAttachment->View.Range.MipLevelCount == kRHIRemainingSubresources
                                ? VkDepthRT.GetVkImageView()
                                : VkDepthRT.GetVkImageView(Attachments.DepthAttachment->View.Range.BaseMipLevel),
@@ -138,93 +118,115 @@ auto VulkanGraphicsCmdVisitor::BeginRendering(const RHIGraphicsAttachments& Atta
         // Clamp render area to smallest attachment dimension. Vulkan requires every attachment imageView
         // extent ≥ renderArea, so if the depth RT is smaller than the color RT (or vice versa) we must
         // shrink renderArea to fit the minimum.
-        m_CurrentRenderExtent.width  = (std::min)(m_CurrentRenderExtent.width, VkDepthRT.GetWidth());
-        m_CurrentRenderExtent.height = (std::min)(m_CurrentRenderExtent.height, VkDepthRT.GetHeight());
+        RenderExtent.width  = (std::min)(RenderExtent.width, VkDepthRT.GetWidth());
+        RenderExtent.height = (std::min)(RenderExtent.height, VkDepthRT.GetHeight());
     }
 
-    if (!m_CurrentColorFormats.empty() && !m_Pipeline.IsCompatibleWith(m_CurrentColorFormats, m_CurrentDepthFormat)) {
-        Error = ErrorMessage("Graphics pipeline attachment formats do not match the active rendering pass");
-        return;
-    }
+    if (!ColorFormats.empty() && !Pipeline.IsCompatibleWith(ColorFormats, DepthFormat))
+        return std::unexpected(
+            ErrorMessage("Graphics pipeline attachment formats do not match the active rendering pass"));
 
     Buf.beginRendering(vk::RenderingInfo{
-        .renderArea           = vk::Rect2D{{0, 0}, m_CurrentRenderExtent},
+        .renderArea           = vk::Rect2D{{0, 0}, RenderExtent},
         .layerCount           = 1,
         .colorAttachmentCount = static_cast<Uint32>(ColorAttachments.size()),
         .pColorAttachments    = ColorAttachments.data(),
         .pDepthAttachment     = DepthAttachment.has_value() ? &*DepthAttachment : nullptr,
     });
-    m_IsRendering = true;
+    return {};
+}
+
+auto VulkanGraphicsCmdVisitor::Create(VulkanGraphicsPipeline&       Pipeline,
+                                      const RHIShaderBindings&      Bindings,
+                                      const RHIGraphicsAttachments& Attachments,
+                                      vk::raii::CommandBuffer&      Buf)
+    -> std::expected<VulkanGraphicsCmdVisitor, ErrorMessage> {
+    auto State = Pipeline.PrepareBindings(Bindings);
+    if (!State)
+        return std::unexpected(State.error().Append("Failed to prepare shader bindings"));
+
+    // Bind the pipeline before starting the rendering scope owned by the visitor.
+    Buf.bindPipeline(vk::PipelineBindPoint::eGraphics, Pipeline.Get());
+    BindShaderParameters(Buf, vk::PipelineBindPoint::eGraphics, *State);
+    if (auto Result = BeginRendering(Buf, Pipeline, Attachments); !Result)
+        return std::unexpected(std::move(Result.error()));
+    return VulkanGraphicsCmdVisitor(Buf);
 }
 
 auto VulkanGraphicsCmdVisitor::operator()(const RHISetViewportCmd& Cmd) -> void {
-    Buf.setViewport(0, {vk::Viewport{Cmd.X, Cmd.Y + Cmd.Height, Cmd.Width, -Cmd.Height, Cmd.MinDepth, Cmd.MaxDepth}});
+    m_Buf.setViewport(0, {vk::Viewport{Cmd.X, Cmd.Y + Cmd.Height, Cmd.Width, -Cmd.Height, Cmd.MinDepth, Cmd.MaxDepth}});
 }
 
 auto VulkanGraphicsCmdVisitor::operator()(const RHISetScissorCmd& Cmd) -> void {
-    Buf.setScissor(0, {vk::Rect2D{{Cmd.X, Cmd.Y}, {Cmd.Width, Cmd.Height}}});
+    m_Buf.setScissor(0, {vk::Rect2D{{Cmd.X, Cmd.Y}, {Cmd.Width, Cmd.Height}}});
 }
 
 auto VulkanGraphicsCmdVisitor::operator()(const RHIDrawCmd& Cmd) -> void {
-    Buf.draw(Cmd.VertexCount, 1, 0, 0);
+    m_Buf.draw(Cmd.VertexCount, 1, 0, 0);
 }
 
 auto VulkanGraphicsCmdVisitor::operator()(const RHIDrawIndirectCmd& Cmd) -> void {
     const auto* StorageBuffer = Cmd.IndirectBuffer.TryGet();
     if (!StorageBuffer) {
-        Error = ErrorMessage("Indirect draw references an invalid transient storage buffer");
+        m_Error = ErrorMessage("Indirect draw references an invalid transient storage buffer");
         return;
     }
     const auto& Indirect = static_cast<const VulkanBuffer&>(*StorageBuffer);
     if (Cmd.Offset > Indirect.GetSize() || Cmd.Stride < sizeof(Uint32) * 4 ||
         Cmd.DrawCount > (Indirect.GetSize() - Cmd.Offset) / Cmd.Stride) {
-        Error = ErrorMessage("Indirect draw range exceeds its transient buffer");
+        m_Error = ErrorMessage("Indirect draw range exceeds its transient buffer");
         return;
     }
     if (Cmd.DrawCount > VulkanCapability::Get().GetProperties().limits.maxDrawIndirectCount) {
-        Error = ErrorMessage("Indirect draw count exceeds Vulkan maxDrawIndirectCount");
+        m_Error = ErrorMessage("Indirect draw count exceeds Vulkan maxDrawIndirectCount");
         return;
     }
-    const auto* Prop = Indirect.GetProp<TransientBufferProp>();
+    const auto Prop = Indirect.GetProp<TransientBufferProp>();
     if (!Prop) {
-        Error = ErrorMessage("Indirect draw buffer has no transient state");
+        m_Error = ErrorMessage("Indirect draw buffer has no transient state");
         return;
     }
-    Buf.drawIndirect(Indirect.GetVkBuffer(), Prop->Allocation.Offset + Cmd.Offset, Cmd.DrawCount, Cmd.Stride);
+    m_Buf.drawIndirect(Indirect.GetVkBuffer(), Prop->get().Allocation.Offset + Cmd.Offset, Cmd.DrawCount, Cmd.Stride);
 }
 
-VulkanComputeCmdVisitor::VulkanComputeCmdVisitor(VulkanComputePipeline&   Pipeline,
-                                                 vk::raii::CommandBuffer& InBuffer,
-                                                 VulkanResourceContext&   InResourceContext)
-    : VulkanCmdVisitor(InBuffer, InResourceContext), m_Pipeline(Pipeline) {
+auto VulkanComputeCmdVisitor::Create(VulkanComputePipeline&   Pipeline,
+                                     const RHIShaderBindings& Bindings,
+                                     vk::raii::CommandBuffer& Buf)
+    -> std::expected<VulkanComputeCmdVisitor, ErrorMessage> {
+    auto State = Pipeline.PrepareBindings(Bindings);
+    if (!State)
+        return std::unexpected(State.error().Append("Failed to prepare shader bindings"));
+
     Buf.bindPipeline(vk::PipelineBindPoint::eCompute, Pipeline.Get());
-    auto* BindingSet = Pipeline.GetShaderBindingSet().TryGet();
-    if (BindingSet)
-        BindShaderBindingSet(static_cast<VulkanShaderBindingSet&>(*BindingSet), vk::PipelineBindPoint::eCompute);
+    BindShaderParameters(Buf, vk::PipelineBindPoint::eCompute, *State);
+    return VulkanComputeCmdVisitor(Buf);
 }
 
 auto VulkanComputeCmdVisitor::operator()(const RHIDispatchCmd& Cmd) -> void {
-    Buf.dispatch(Cmd.GroupCountX, Cmd.GroupCountY, Cmd.GroupCountZ);
+    m_Buf.dispatch(Cmd.GroupCountX, Cmd.GroupCountY, Cmd.GroupCountZ);
 }
 
-VulkanRayTracingCmdVisitor::VulkanRayTracingCmdVisitor(VulkanRayTracingPipeline& Pipeline,
-                                                       vk::raii::CommandBuffer&  InBuffer,
-                                                       VulkanResourceContext&    InResourceContext)
-    : VulkanCmdVisitor(InBuffer, InResourceContext), m_Pipeline(Pipeline) {
+auto VulkanRayTracingCmdVisitor::Create(VulkanRayTracingPipeline& Pipeline,
+                                        const RHIShaderBindings&  Bindings,
+                                        vk::raii::CommandBuffer&  Buf)
+    -> std::expected<VulkanRayTracingCmdVisitor, ErrorMessage> {
+    auto State = Pipeline.PrepareBindings(Bindings);
+    if (!State)
+        return std::unexpected(State.error().Append("Failed to prepare shader bindings"));
+
     Buf.bindPipeline(vk::PipelineBindPoint::eRayTracingKHR, Pipeline.Get());
-    auto* BindingSet = Pipeline.GetShaderBindingSet().TryGet();
-    if (BindingSet)
-        BindShaderBindingSet(static_cast<VulkanShaderBindingSet&>(*BindingSet), vk::PipelineBindPoint::eRayTracingKHR);
+    BindShaderParameters(Buf, vk::PipelineBindPoint::eRayTracingKHR, *State);
+    return VulkanRayTracingCmdVisitor(Buf, Pipeline);
 }
 
 auto VulkanRayTracingCmdVisitor::operator()(const RHITraceRaysCmd& Cmd) -> void {
-    Buf.traceRaysKHR(m_Pipeline.GetRayGenerationRegion(),
-                     m_Pipeline.GetMissRegion(),
-                     m_Pipeline.GetHitRegion(),
-                     m_Pipeline.GetCallableRegion(),
-                     Cmd.Width,
-                     Cmd.Height,
-                     Cmd.Depth);
+    m_Buf.traceRaysKHR(m_Pipeline.GetRayGenerationRegion(),
+                       m_Pipeline.GetMissRegion(),
+                       m_Pipeline.GetHitRegion(),
+                       m_Pipeline.GetCallableRegion(),
+                       Cmd.Width,
+                       Cmd.Height,
+                       Cmd.Depth);
     // Cross-frame hazard: the TLAS is a single structure, so the next frame's TLAS build must not start
     // while this frame's trace may still be reading it. Same-queue submissions may overlap without an
     // explicit barrier.
@@ -234,85 +236,111 @@ auto VulkanRayTracingCmdVisitor::operator()(const RHITraceRaysCmd& Cmd) -> void 
         .dstStageMask  = vk::PipelineStageFlagBits2::eAccelerationStructureBuildKHR,
         .dstAccessMask = vk::AccessFlagBits2::eAccelerationStructureWriteKHR,
     };
-    Buf.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &TraceBarrier});
+    m_Buf.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &TraceBarrier});
 }
 
-auto VulkanTransferCmdVisitor::operator()(const RHIBlitToSwapchainCmd& Cmd) -> void {
-    const auto* SourcePtr = Cmd.Source.TryGet();
-    if (!SourcePtr) {
-        Error = ErrorMessage("Blit-to-swapchain references a source that is not ready");
-        return;
-    }
-    const auto& Src = static_cast<const VulkanTexture&>(*SourcePtr);
-    if (ToVkImageAspect(Src.GetFormat()) != vk::ImageAspectFlagBits::eColor) {
-        Error = ErrorMessage("Blit-to-swapchain requires a color source target");
-        return;
-    }
-    const auto SrcImage = Src.GetVkImage();
-    const auto DstImage = m_Swapchain.GetImage(m_Swapchain.GetCurrentIndex());
+/// @brief Validates the texture views and records their blit with the resolved destination edges.
+template <typename TRegion>
+[[nodiscard]] auto RecordBlit(const vk::raii::CommandBuffer& Buf,
+                              const RHITextureView&          SourceView,
+                              const RHITextureView&          TargetView,
+                              const TRegion&                 Destination) -> std::expected<void, ErrorMessage> {
+    // Both commands require valid color images and distinct mip subresources.
+    const auto* Source      = static_cast<const VulkanTexture*>(SourceView.Texture.TryGet());
+    const auto* Target      = static_cast<const VulkanTexture*>(TargetView.Texture.TryGet());
+    const auto  SourceImage = Source ? Source->GetVkImage() : vk::Image{};
+    const auto  TargetImage = Target ? Target->GetVkImage() : vk::Image{};
+    if (!SourceImage || !TargetImage)
+        return std::unexpected(ErrorMessage("Blit requires ready source and destination images"));
+    if (SourceView.Usage != RHITextureUsage::TransferSrc || TargetView.Usage != RHITextureUsage::TransferDst ||
+        ToVkImageAspect(Source->GetFormat()) != vk::ImageAspectFlagBits::eColor ||
+        ToVkImageAspect(Target->GetFormat()) != vk::ImageAspectFlagBits::eColor)
+        return std::unexpected(ErrorMessage("Blit requires color views with TransferSrc and TransferDst usage"));
 
-    // step 1: transition the swapchain image to transfer-dst; it stays backend-private (the
-    // graph-declared source is transitioned by the pass's prologue)
-    ResourceContext.GetImageTracker().Transition(
-        Buf,
-        DstImage,
-        vk::ImageSubresourceRange{.aspectMask     = vk::ImageAspectFlagBits::eColor,
-                                  .baseMipLevel   = 0,
-                                  .levelCount     = 1,
-                                  .baseArrayLayer = 0,
-                                  .layerCount     = 1},
-        VulkanImageState{
-            .stage   = vk::PipelineStageFlagBits2::eTransfer,
-            .access  = vk::AccessFlagBits2::eTransferWrite,
-            .layout  = vk::ImageLayout::eTransferDstOptimal,
-            .isWrite = true,
-        });
+    const auto SrcMip = SourceView.Range.BaseMipLevel;
+    const auto DstMip = TargetView.Range.BaseMipLevel;
+    if (SrcMip >= Source->GetMipLevelCount() || DstMip >= Target->GetMipLevelCount() ||
+        (SourceImage == TargetImage && SrcMip == DstMip))
+        return std::unexpected(ErrorMessage("Blit requires distinct, valid texture subresources"));
 
-    // step 2: blit the whole source into the explicit destination rect; filtering is fixed Nearest
-    vk::ImageBlit BlitRegion{
-        .srcSubresource = {.aspectMask     = vk::ImageAspectFlagBits::eColor,
-                           .mipLevel       = 0,
-                           .baseArrayLayer = 0,
-                           .layerCount     = 1},
+    const auto   SrcWidth  = (std::max)(1u, Source->GetWidth() >> SrcMip);
+    const auto   SrcHeight = (std::max)(1u, Source->GetHeight() >> SrcMip);
+    const auto   DstWidth  = (std::max)(1u, Target->GetWidth() >> DstMip);
+    const auto   DstHeight = (std::max)(1u, Target->GetHeight() >> DstMip);
+    Rect<Uint64> Pixels    = {};
+
+    // Resolve the destination against the selected mip at RHI recording time.
+    if constexpr (std::is_same_v<TRegion, Rect<Uint64>>) {
+        Pixels      = Destination;
+        Pixels.MaxX = (std::min<Uint64>)(Destination.MaxX, DstWidth);
+        Pixels.MaxY = (std::min<Uint64>)(Destination.MaxY, DstHeight);
+    } else {
+        if (!(0.0f <= Destination.MinX && Destination.MinX < Destination.MaxX && Destination.MaxX <= 1.0f &&
+              0.0f <= Destination.MinY && Destination.MinY < Destination.MaxY && Destination.MaxY <= 1.0f))
+            return std::unexpected(ErrorMessage("Blit requires ordered normalized destination edges in [0, 1]"));
+
+        // Round shared edges the same way so adjacent regions meet at one texel boundary.
+        Pixels = {
+            .MinX = static_cast<Uint64>(std::round(static_cast<Float64>(Destination.MinX) * DstWidth)),
+            .MinY = static_cast<Uint64>(std::round(static_cast<Float64>(Destination.MinY) * DstHeight)),
+            .MaxX = static_cast<Uint64>(std::round(static_cast<Float64>(Destination.MaxX) * DstWidth)),
+            .MaxY = static_cast<Uint64>(std::round(static_cast<Float64>(Destination.MaxY) * DstHeight)),
+        };
+    }
+    if (Pixels.MinX >= Pixels.MaxX || Pixels.MinY >= Pixels.MaxY)
+        return {};
+
+    const vk::ImageBlit2 Region{
+        .srcSubresource = {.aspectMask = vk::ImageAspectFlagBits::eColor, .mipLevel = SrcMip, .layerCount = 1},
         .srcOffsets =
-            std::array<vk::Offset3D, 2>{
-                vk::Offset3D{0, 0, 0},
-                vk::Offset3D{static_cast<Int32>(Src.GetWidth()), static_cast<Int32>(Src.GetHeight()), 1}},
-        .dstSubresource = {.aspectMask     = vk::ImageAspectFlagBits::eColor,
-                           .mipLevel       = 0,
-                           .baseArrayLayer = 0,
-                           .layerCount     = 1},
+            std::array<vk::Offset3D, 2>{vk::Offset3D{},
+                                        vk::Offset3D{static_cast<Int32>(SrcWidth), static_cast<Int32>(SrcHeight), 1}},
+        .dstSubresource = {.aspectMask = vk::ImageAspectFlagBits::eColor, .mipLevel = DstMip, .layerCount = 1},
         .dstOffsets =
-            std::array<vk::Offset3D, 2>{vk::Offset3D{static_cast<Int32>(Cmd.DstX), static_cast<Int32>(Cmd.DstY), 0},
-                                        vk::Offset3D{static_cast<Int32>(Cmd.DstX + Cmd.DstWidth),
-                                                     static_cast<Int32>(Cmd.DstY + Cmd.DstHeight),
-                                                     1}},
+            std::array<vk::Offset3D, 2>{
+                vk::Offset3D{static_cast<Int32>(Pixels.MinX), static_cast<Int32>(Pixels.MinY), 0},
+                vk::Offset3D{static_cast<Int32>(Pixels.MaxX), static_cast<Int32>(Pixels.MaxY), 1}},
     };
-    Buf.blitImage(SrcImage,
-                  vk::ImageLayout::eTransferSrcOptimal,
-                  DstImage,
-                  vk::ImageLayout::eTransferDstOptimal,
-                  {BlitRegion},
-                  vk::Filter::eNearest);
+    const vk::BlitImageInfo2 BlitInfo{
+        .srcImage       = SourceImage,
+        .srcImageLayout = vk::ImageLayout::eTransferSrcOptimal,
+        .dstImage       = TargetImage,
+        .dstImageLayout = vk::ImageLayout::eTransferDstOptimal,
+        .regionCount    = 1,
+        .pRegions       = &Region,
+        .filter         = vk::Filter::eNearest,
+    };
+    Buf.blitImage2(BlitInfo);
+    return {};
+}
+
+auto VulkanTransferCmdVisitor::operator()(const RHIBlitCmd& Cmd) -> void {
+    if (auto Result = RecordBlit(m_Buf, Cmd.Source, Cmd.Target, Cmd.Region); !Result)
+        m_Error = std::move(Result.error());
+}
+
+auto VulkanTransferCmdVisitor::operator()(const RHIBlitNormalizedCmd& Cmd) -> void {
+    if (auto Result = RecordBlit(m_Buf, Cmd.Source, Cmd.Target, Cmd.Region); !Result)
+        m_Error = std::move(Result.error());
 }
 
 auto VulkanTransferCmdVisitor::operator()(const RHIReadbackTextureCmd& Cmd) -> void {
     const auto* SourcePtr = Cmd.Source.TryGet();
     auto*       TargetPtr = Cmd.Target.TryGet();
     if (!SourcePtr || !TargetPtr) {
-        Error = ErrorMessage("Texture-readback references resources that are not ready");
+        m_Error = ErrorMessage("Texture-readback references resources that are not ready");
         return;
     }
     const auto& Src = static_cast<const VulkanTexture&>(*SourcePtr);
     auto&       Dst = static_cast<VulkanReadback&>(*TargetPtr);
     if (Cmd.SrcX + Cmd.SrcWidth > Src.GetWidth() || Cmd.SrcY + Cmd.SrcHeight > Src.GetHeight()) {
-        Error = ErrorMessage("Texture-readback source region exceeds the source target");
+        m_Error = ErrorMessage("Texture-readback source region exceeds the source target");
         return;
     }
     // The picking contract keeps payloads at one 32-bit texel; larger regions must stay within the slot.
     const Uint64 PayloadBytes = static_cast<Uint64>(Cmd.SrcWidth) * Cmd.SrcHeight * sizeof(Uint32);
     if (PayloadBytes > Dst.GetSize()) {
-        Error = ErrorMessage("Texture-readback payload exceeds the target size");
+        m_Error = ErrorMessage("Texture-readback payload exceeds the target size");
         return;
     }
     const auto Offset = Dst.AllocateWriteOffset();
@@ -328,7 +356,7 @@ auto VulkanTransferCmdVisitor::operator()(const RHIReadbackTextureCmd& Cmd) -> v
         .imageOffset       = {static_cast<Int32>(Cmd.SrcX), static_cast<Int32>(Cmd.SrcY), 0},
         .imageExtent       = {Cmd.SrcWidth, Cmd.SrcHeight, 1},
     };
-    Buf.copyImageToBuffer(Src.GetVkImage(), vk::ImageLayout::eTransferSrcOptimal, Dst.GetVkBuffer(), {Region});
+    m_Buf.copyImageToBuffer(Src.GetVkImage(), vk::ImageLayout::eTransferSrcOptimal, Dst.GetVkBuffer(), {Region});
 }
 
 } // namespace SoulEngine

@@ -25,139 +25,70 @@ export enum class RHIPipelineType : Uint8 {
     RayTracing,
 };
 
-/// @brief Reflected shader interface used to construct a binding set.
-export struct RHIShaderBindingSetDesc {
-    ShaderReflection Reflection = {};
-    /// Bitmask of every stage in the shader program.
-    ShaderStage      Stages     = ShaderStage::Unknown;
-};
-
-/// @brief One bound resource at the RHI level: always a view.
-///
-/// Sampler and TLAS views are degenerate (identity only), so every alternative retains its payload through
-/// the embedded RHIRef.
-export using RHIBoundResource =
-    std::variant<std::monostate, RHITextureView, RHIBufferView, RHISamplerView, RHITlasView>;
-
-export struct RHIShaderBindingRequest {
-    StringView       ParameterPath = {};
-    RHIBoundResource Bound         = {};
-
-    RHIShaderBindingRequest() = default;
-
-    /// Explicit view forms.
-    RHIShaderBindingRequest(StringView ParameterPathIn, RHITextureView View)
-        : ParameterPath(ParameterPathIn), Bound(View) {}
-    RHIShaderBindingRequest(StringView ParameterPathIn, RHIBufferView View)
-        : ParameterPath(ParameterPathIn), Bound(View) {}
-    RHIShaderBindingRequest(StringView ParameterPathIn, RHISamplerView View)
-        : ParameterPath(ParameterPathIn), Bound(View) {}
-    RHIShaderBindingRequest(StringView ParameterPathIn, RHITlasView View)
-        : ParameterPath(ParameterPathIn), Bound(View) {}
-};
-
-/// @brief One element of a shader resource array binding.
-///
-/// Texture views only today; buffers/samplers extend here when arrays of them arrive.
-export struct RHIArrayBindingElement {
-    RHITextureView View       = {};
-    Uint32         ArrayIndex = 0;
-};
-
-/// @brief Request binding a shader-side resource array (fixed or unbounded).
-/// Elements may address arbitrary array indices; gaps stay unbound (partially-bound descriptor sets make that
-/// legal).
-export struct RHIShaderArrayBindingRequest {
-    StringView                              ParameterPath = {};
-    std::span<const RHIArrayBindingElement> Elements      = {};
-};
-
-/// @brief Backend-owned descriptor resources for one reflected shader layout.
-export class RHIShaderBindingSet : public RHIObject {
+/// @brief Owned shader parameters for one pass execution.
+export class RHIShaderBindings {
   public:
-    /// @brief One reflected binding slot: the shader-side contract plus the
-    /// bound resource.
-    struct Slot {
-        ShaderBinding                       Info                 = {};
-        /// @brief The bound resource as a view.
-        ///
-        /// Sampler/TLAS views are degenerate identity wrappers. Replaces the old raw-pointer + flag
-        /// smuggling.
-        RHIBoundResource                    Bound                = {};
-        /// @brief Backend-filled effective descriptor count.
-        ///
-        /// ArrayCount for fixed arrays, the chosen layout count for unbounded ones.
-        Uint32                              ArrayCapacity        = 1;
-        /// True when the slot backs an unbounded (variable descriptor count) array.
-        bool                                IsVariableCountArray = false;
-        /// @brief Bound array elements; empty for scalar slots.
-        ///
-        /// Indices may have gaps — unbound elements are never written.
-        std::vector<RHIArrayBindingElement> ArrayElements        = {};
-    };
+    /// @brief Sets a buffer view, replacing any buffer at the same path and array index.
+    auto SetBuffer(StringView ParameterPath, RHIBufferView View, Uint32 ArrayIndex = 0) -> void;
 
-    RHIShaderBindingSet(const RHIShaderBindingSet&)                    = delete;
-    auto operator=(const RHIShaderBindingSet&) -> RHIShaderBindingSet& = delete;
-    RHIShaderBindingSet(RHIShaderBindingSet&&)                         = delete;
-    auto operator=(RHIShaderBindingSet&&) -> RHIShaderBindingSet&      = delete;
-    virtual ~RHIShaderBindingSet()                                     = default;
+    /// @brief Sets a texture view, replacing any texture at the same path and array index.
+    auto SetTexture(StringView ParameterPath, RHITextureView View, Uint32 ArrayIndex = 0) -> void;
 
-    [[nodiscard]] auto GetBindingsBySet() const -> std::span<const std::vector<Slot>> {
-        return m_BindingsBySet;
-    }
+    /// @brief Sets a sampler view, replacing any sampler at the same path and array index.
+    auto SetSampler(StringView ParameterPath, RHISamplerView View, Uint32 ArrayIndex = 0) -> void;
 
-    [[nodiscard]] auto HasUnboundBindings() const -> bool;
+    /// @brief Sets a TLAS view, replacing any TLAS at the same path and array index.
+    auto SetTlas(StringView ParameterPath, RHITlasView View, Uint32 ArrayIndex = 0) -> void;
 
-    [[nodiscard]] auto BindResources(std::span<const RHIShaderBindingRequest> Resources)
-        -> std::expected<void, ErrorMessage>;
-
-    /// @brief Binds shader-side resource arrays (fixed or unbounded).
-    ///
-    /// One batch must target a single descriptor set; scalar slots of the same set are bound through
-    /// BindResources.
-    [[nodiscard]] auto BindArrayResources(std::span<const RHIShaderArrayBindingRequest> Requests)
-        -> std::expected<void, ErrorMessage>;
-
+    /// @brief Copies the bytes of a complete push-constant parameter block.
     template <typename T>
-    [[nodiscard]] auto PushConstants(Uint32 Offset, const T& Data) -> std::expected<void, ErrorMessage> {
+    auto AddPushConstants(StringView ParameterPath, const T& Data) -> void {
+        static_assert(std::is_trivially_copyable_v<T>);
         const auto Bytes = std::as_bytes(std::span<const T>{&Data, 1});
-        const auto Size  = static_cast<Uint64>(Bytes.size_bytes());
-        if (Size == 0)
-            return std::unexpected(ErrorMessage("Push constant data must not be empty"));
-
-        const auto End          = static_cast<Uint64>(Offset) + Size;
-        Uint64     ReflectedEnd = 0;
-        for (const auto& Range : m_PushConstantRanges)
-            ReflectedEnd = (std::max)(ReflectedEnd, static_cast<Uint64>(Range.Offset) + Range.Size);
-        if (End > ReflectedEnd) {
-            return std::unexpected(ErrorMessage(
-                Format("Push constant range exceeds reflected size ({} + {} > {})", Offset, Size, ReflectedEnd)));
-        }
-
-        m_PendingPushConstants.push_back(PushConstantWrite{
-            .Offset = Offset,
-            .Data   = std::vector<std::byte>{Bytes.begin(), Bytes.end()},
-        });
-        return {};
+        m_PushConstants.push_back({.ParameterPath = String(ParameterPath), .Data = {Bytes.begin(), Bytes.end()}});
     }
 
-  protected:
-    /// @brief One pass-local push-constant write awaiting state capture.
-    struct PushConstantWrite {
-        Uint32                 Offset = 0;
-        std::vector<std::byte> Data   = {};
+    template <typename TView>
+    struct Resource {
+        String ParameterPath = {};
+        TView  View          = {};
+        /// @brief Index zero selects the scalar slot or the first element of an array.
+        Uint32 ArrayIndex    = 0;
     };
 
-    RHIShaderBindingSet(String Name, const RHIShaderBindingSetDesc& Desc);
+    struct PushConstant {
+        String                 ParameterPath = {};
+        std::vector<std::byte> Data          = {};
+    };
 
-    [[nodiscard]] virtual auto OnResourcesBound(Uint32) -> std::expected<void, ErrorMessage> = 0;
+    [[nodiscard]] auto GetBuffers() const -> std::span<const Resource<RHIBufferView>> {
+        return m_Buffers;
+    }
 
-    std::vector<std::vector<Slot>>       m_BindingsBySet        = {};
-    std::vector<PushConstantWrite>       m_PendingPushConstants = {};
-    std::optional<Uint32>                m_BindlessSpace        = std::nullopt;
-    std::vector<ShaderPushConstantRange> m_PushConstantRanges   = {};
-    ShaderStage                          m_Stages               = ShaderStage::Unknown;
+    [[nodiscard]] auto GetTextures() const -> std::span<const Resource<RHITextureView>> {
+        return m_Textures;
+    }
+
+    [[nodiscard]] auto GetSamplers() const -> std::span<const Resource<RHISamplerView>> {
+        return m_Samplers;
+    }
+
+    [[nodiscard]] auto GetTlas() const -> std::span<const Resource<RHITlasView>> {
+        return m_Tlas;
+    }
+
+    [[nodiscard]] auto GetPushConstants() const -> std::span<const PushConstant> {
+        return m_PushConstants;
+    }
+
+  private:
+    std::vector<Resource<RHIBufferView>>  m_Buffers       = {};
+    std::vector<Resource<RHITextureView>> m_Textures      = {};
+    std::vector<Resource<RHISamplerView>> m_Samplers      = {};
+    std::vector<Resource<RHITlasView>>    m_Tlas          = {};
+    std::vector<PushConstant>             m_PushConstants = {};
 };
+
 // Pipeline base
 
 /// @brief Polymorphic base for all pipeline resources.
@@ -173,28 +104,100 @@ export class RHIPipeline : public RHIObject {
 
     [[nodiscard]] virtual auto GetType() const -> RHIPipelineType = 0;
 
-    [[nodiscard]] auto GetShaderBindingSet() const -> RHIRef<RHIShaderBindingSet> {
-        return m_ShaderBindingSet;
+  protected:
+    explicit RHIPipeline(String Name) : RHIObject(std::move(Name)) {}
+};
+
+/// @brief Maps the host types accepted for specialization overrides to reflected scalar types.
+template <typename T>
+[[nodiscard]] consteval auto SpecializationScalarTypeOf() -> ShaderScalarType {
+    if constexpr (std::same_as<T, bool>)
+        return ShaderScalarType::Bool;
+    else if constexpr (std::same_as<T, Int8>)
+        return ShaderScalarType::Int8;
+    else if constexpr (std::same_as<T, Uint8>)
+        return ShaderScalarType::Uint8;
+    else if constexpr (std::same_as<T, Int16>)
+        return ShaderScalarType::Int16;
+    else if constexpr (std::same_as<T, Uint16>)
+        return ShaderScalarType::Uint16;
+    else if constexpr (std::same_as<T, Int32>)
+        return ShaderScalarType::Int32;
+    else if constexpr (std::same_as<T, Uint32>)
+        return ShaderScalarType::Uint32;
+    else if constexpr (std::same_as<T, Int64>)
+        return ShaderScalarType::Int64;
+    else if constexpr (std::same_as<T, Uint64>)
+        return ShaderScalarType::Uint64;
+    else if constexpr (std::same_as<T, Float16>)
+        return ShaderScalarType::Float16;
+    else if constexpr (std::same_as<T, Float32>)
+        return ShaderScalarType::Float32;
+    else if constexpr (std::same_as<T, Float64>)
+        return ShaderScalarType::Float64;
+    return ShaderScalarType::Unknown;
+}
+
+template <typename T>
+concept RHISpecializationScalar = SpecializationScalarTypeOf<T>() != ShaderScalarType::Unknown;
+
+/// @brief One host-provided scalar specialization value identified by its reflected parameter path.
+export class RHISpecializationConstant {
+  public:
+    /// @brief Copies the scalar's object representation into the pipeline request.
+    template <RHISpecializationScalar T>
+    RHISpecializationConstant(StringView ParameterPath, T Value)
+        : m_ParameterPath(ParameterPath), m_ScalarType(SpecializationScalarTypeOf<T>()) {
+        const auto Bytes = std::as_bytes(std::span{&Value, 1});
+        m_Bytes.assign(Bytes.begin(), Bytes.end());
     }
 
-  protected:
-    explicit RHIPipeline(String Name, RHIRef<RHIShaderBindingSet> BindingSet)
-        : RHIObject(std::move(Name)), m_ShaderBindingSet(std::move(BindingSet)) {}
+    [[nodiscard]] auto GetParameterPath() const -> StringView {
+        return m_ParameterPath;
+    }
+
+    [[nodiscard]] auto GetScalarType() const -> ShaderScalarType {
+        return m_ScalarType;
+    }
+
+    /// @brief Borrows the encoded bytes for the lifetime of this value.
+    [[nodiscard]] auto GetBytes() const -> std::span<const std::byte> {
+        return m_Bytes;
+    }
+
+    [[nodiscard]] auto operator==(const RHISpecializationConstant&) const -> bool = default;
 
   private:
-    RHIRef<RHIShaderBindingSet> m_ShaderBindingSet = nullptr;
+    String                 m_ParameterPath = {};
+    ShaderScalarType       m_ScalarType    = ShaderScalarType::Unknown;
+    std::vector<std::byte> m_Bytes         = {};
 };
+
 // Graphics pipeline
 
+/// @brief Creation state for a graphics pipeline.
+export struct RHIGraphicsPipelineState {
+    RHIVertexInputLayoutDesc               VertexInputLayout       = {};
+    RHIPrimitiveTopology                   Topology                = RHIPrimitiveTopology::TriangleList;
+    RHIRasterizerState                     Rasterizer              = {};
+    RHIDepthStencilState                   DepthStencil            = {};
+    std::vector<RHIColorAttachmentState>   ColorAttachments        = {};
+    RHIFormat                              DepthFormat             = RHIFormat::Unknown;
+    /// @brief Specialization values shared by the shader stages in this pipeline.
+    std::vector<RHISpecializationConstant> SpecializationConstants = {};
+
+    /// @brief Adds a typed override for a reflected specialization constant.
+    template <RHISpecializationScalar T>
+    auto AddSpecializationConstant(StringView ParameterPath, T Value) -> void {
+        SpecializationConstants.emplace_back(ParameterPath, Value);
+    }
+
+    [[nodiscard]] auto operator==(const RHIGraphicsPipelineState&) const -> bool = default;
+};
+
 export struct RHIGraphicsPipelineDesc {
-    ShaderGraphicsProgram                Program           = {};
-    RHIRef<RHIShaderBindingSet>          BindingSet        = nullptr;
-    RHIVertexInputLayoutDesc             VertexInputLayout = {};
-    RHIPrimitiveTopology                 Topology          = RHIPrimitiveTopology::TriangleList;
-    RHIRasterizerState                   Rasterizer        = {};
-    RHIDepthStencilState                 DepthStencil      = {};
-    std::vector<RHIColorAttachmentState> ColorAttachments  = {};
-    RHIFormat                            DepthFormat       = RHIFormat::Unknown;
+    ShaderGraphicsProgram    Program = {};
+    RHIGraphicsPipelineState State   = {};
 };
 
 export class RHIGraphicsPipeline : public RHIPipeline {
@@ -210,37 +213,27 @@ export class RHIGraphicsPipeline : public RHIPipeline {
     }
 
   protected:
-    explicit RHIGraphicsPipeline(String Name, RHIRef<RHIShaderBindingSet> BindingSet)
-        : RHIPipeline(std::move(Name), std::move(BindingSet)) {}
+    explicit RHIGraphicsPipeline(String Name) : RHIPipeline(std::move(Name)) {}
 };
 // Compute pipeline
 
-/// @brief One host-provided specialization constant value.
-///
-/// The reflection remains the type authority: a variant holding the wrong scalar type for the reflected
-/// constant is a hard error.
-export struct RHISpecializationConstant {
-    String                                     Name  = {};
-    std::variant<bool, Int32, Uint32, Float32> Value = false;
+/// @brief Creation state for a compute pipeline.
+export struct RHIComputePipelineState {
+    /// @brief Specialization values shared by the shader stages in this pipeline.
+    std::vector<RHISpecializationConstant> SpecializationConstants = {};
 
-    bool operator==(const RHISpecializationConstant&) const = default;
+    /// @brief Adds a typed override for a reflected specialization constant.
+    template <RHISpecializationScalar T>
+    auto AddSpecializationConstant(StringView ParameterPath, T Value) -> void {
+        SpecializationConstants.emplace_back(ParameterPath, Value);
+    }
+
+    [[nodiscard]] auto operator==(const RHIComputePipelineState&) const -> bool = default;
 };
 
-/// @brief Validates provided spec values against the shader reflection: unknown names, duplicate names,
-/// and variant/reflection scalar-type mismatches are hard errors.
-///
-/// Device-independent, so it lives here rather than in a backend.
-export [[nodiscard]] auto ValidateSpecializationConstants(std::span<const RHISpecializationConstant> Values,
-                                                          const ShaderReflection&                    Reflection)
-    -> std::expected<void, ErrorMessage>;
-
 export struct RHIComputePipelineDesc {
-    ShaderComputeProgram                   Program                 = {};
-    RHIRef<RHIShaderBindingSet>            BindingSet              = nullptr;
-    /// @brief Values fixed at pipeline creation (VkSpecializationInfo).
-    ///
-    /// They are part of the pipeline identity: two value sets must yield two pipelines.
-    std::vector<RHISpecializationConstant> SpecializationConstants = {};
+    ShaderComputeProgram    Program = {};
+    RHIComputePipelineState State   = {};
 };
 
 export class RHIComputePipeline : public RHIPipeline {
@@ -256,8 +249,7 @@ export class RHIComputePipeline : public RHIPipeline {
     }
 
   protected:
-    explicit RHIComputePipeline(String Name, RHIRef<RHIShaderBindingSet> BindingSet)
-        : RHIPipeline(std::move(Name), std::move(BindingSet)) {}
+    explicit RHIComputePipeline(String Name) : RHIPipeline(std::move(Name)) {}
 };
 // Ray-tracing pipeline
 
@@ -270,13 +262,30 @@ export enum class RHIRayTracingShaderGroupType : Uint8 {
 
 export struct RHIRayTracingShaderGroupDesc {
     RHIRayTracingShaderGroupType Type = RHIRayTracingShaderGroupType::Unknown;
+
+    [[nodiscard]] auto operator==(const RHIRayTracingShaderGroupDesc&) const -> bool = default;
+};
+
+/// @brief Creation state for a raytracing pipeline.
+export struct RHIRayTracingPipelineState {
+    /// @brief Expected group types in the compiled program, when supplied.
+    std::vector<RHIRayTracingShaderGroupDesc> ShaderGroups            = {};
+    Uint32                                    MaxRecursionDepth       = 1;
+    /// @brief Specialization values shared by the shader stages in this pipeline.
+    std::vector<RHISpecializationConstant>    SpecializationConstants = {};
+
+    /// @brief Adds a typed override for a reflected specialization constant.
+    template <RHISpecializationScalar T>
+    auto AddSpecializationConstant(StringView ParameterPath, T Value) -> void {
+        SpecializationConstants.emplace_back(ParameterPath, Value);
+    }
+
+    [[nodiscard]] auto operator==(const RHIRayTracingPipelineState&) const -> bool = default;
 };
 
 export struct RHIRayTracingPipelineDesc {
-    ShaderRayTracingProgram                   Program           = {};
-    RHIRef<RHIShaderBindingSet>               BindingSet        = nullptr;
-    std::vector<RHIRayTracingShaderGroupDesc> ShaderGroups      = {};
-    Uint32                                    MaxRecursionDepth = 1;
+    ShaderRayTracingProgram    Program = {};
+    RHIRayTracingPipelineState State   = {};
 };
 
 export class RHIRayTracingPipeline : public RHIPipeline {
@@ -292,8 +301,7 @@ export class RHIRayTracingPipeline : public RHIPipeline {
     }
 
   protected:
-    explicit RHIRayTracingPipeline(String Name, RHIRef<RHIShaderBindingSet> BindingSet)
-        : RHIPipeline(std::move(Name), std::move(BindingSet)) {}
+    explicit RHIRayTracingPipeline(String Name) : RHIPipeline(std::move(Name)) {}
 };
 
 } // namespace SoulEngine

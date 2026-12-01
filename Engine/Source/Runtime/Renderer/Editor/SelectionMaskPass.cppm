@@ -15,20 +15,24 @@ import ShaderCompiler;
 
 namespace SoulEngine {
 
-export class SelectionMaskPass final : public IRHIGraphicsPass {
+export class SelectionMaskPass {
   public:
-    static constexpr StringView Name = "SelectionMaskPass";
-    [[nodiscard]] auto          GetName() const noexcept -> StringView override {
-        return Name;
-    }
+    static constexpr StringView  Name = "SelectionMaskPass";
+    static constexpr RHIPassType Type = RHIPassType::Graphics;
 
-    /// Static pipeline descriptor for PipelineRegistry::Register<SelectionMaskPass>().
+    /// @brief Describes the pipeline built asynchronously on the first required use.
     [[nodiscard]] static auto BuildPipelineRequest() -> GraphicsPipelineRequest {
         const auto ShaderPath = EnginePaths::Get().EngineShadersDirPath() / "Editor" / "SelectionMask.slang";
         return GraphicsPipelineRequest{
-            .VertEntry        = {.SourcePath = ShaderPath, .EntryPoint = "vertMain"},
-            .FragEntry        = {.SourcePath = ShaderPath, .EntryPoint = "fragMain"},
-            .ColorAttachments = {{.Format = RHIFormat::R8_UNORM}},
+            .Shader =
+                {
+                    .Vertex   = {.SourcePath = ShaderPath, .EntryPoint = "vertMain"},
+                    .Fragment = {.SourcePath = ShaderPath, .EntryPoint = "fragMain"},
+                },
+            .State =
+                {
+                    .ColorAttachments = {{.Format = RHIFormat::R8_UNORM}},
+                },
         };
     }
 
@@ -44,53 +48,44 @@ export class SelectionMaskPass final : public IRHIGraphicsPass {
         Uint32                                                         DrawCount     = 0;
     };
 
-    SelectionMaskPass(UPtr<Parameter> In) : m_Parameter(std::move(In)) {}
-
-    [[nodiscard]] auto Record() -> std::expected<void, ErrorMessage> override {
-        m_Commands.clear();
-        m_Attachments = {};
-
-        if (!m_Parameter->Mask.Resolved || !m_Parameter->FrameBuffer.Resolved || !m_Parameter->ViewBuffer.Resolved ||
-            !m_Parameter->LinearSampler || !m_Parameter->SelectedInstances.Resolved ||
-            !m_Parameter->GeometryTable.Resolved || !m_Parameter->MaterialTable.Resolved ||
-            !m_Parameter->SelectedIndirect.Resolved || m_Parameter->DrawCount == 0)
-            return std::unexpected(ErrorMessage("Selection mask pass resources are not ready"));
-
-        m_Attachments = RHIGraphicsAttachments{
+    [[nodiscard]] static auto BuildAttachments(const Parameter& Params) -> RHIGraphicsAttachments {
+        return RHIGraphicsAttachments{
             .ColorAttachments =
                 {
-                    {.View       = m_Parameter->Mask.ResolvedView(),
-                     .ClearValue = std::array<Float32, 4>{0.0f, 0.0f, 0.0f, 0.0f}},
+                    {.View = Params.Mask.ResolvedView(), .ClearValue = std::array<Float32, 4>{0.0f, 0.0f, 0.0f, 0.0f}},
                 },
         };
-        SetViewport(0.0f,
-                    0.0f,
-                    static_cast<Float32>(m_Parameter->Mask.Resolved->GetWidth()),
-                    static_cast<Float32>(m_Parameter->Mask.Resolved->GetHeight()));
-        SetScissorRect(0, 0, m_Parameter->Mask.Resolved->GetWidth(), m_Parameter->Mask.Resolved->GetHeight());
-
-        if (auto R = BindResources(std::array{
-                RHIShaderBindingRequest{"g_selectionMaskFrameView.frame", m_Parameter->FrameBuffer.ResolvedView()},
-                RHIShaderBindingRequest{"g_selectionMaskFrameView.view", m_Parameter->ViewBuffer.ResolvedView()},
-                RHIShaderBindingRequest{"g_selectionMaskFrameView.linearSampler",
-                                        RHISamplerView{.Sampler = m_Parameter->LinearSampler}},
-            });
-            !R)
-            return std::unexpected(R.error());
-        if (auto R = BindResources(std::array{
-                RHIShaderBindingRequest{"g_selectionMaskDraw.instances", m_Parameter->SelectedInstances.ResolvedView()},
-                RHIShaderBindingRequest{"g_selectionMaskDraw.geometryTable.records",
-                                        m_Parameter->GeometryTable.ResolvedView()},
-                RHIShaderBindingRequest{"g_selectionMaskDraw.materials", m_Parameter->MaterialTable.ResolvedView()},
-            });
-            !R)
-            return std::unexpected(R.error());
-        DrawIndirect(m_Parameter->SelectedIndirect.Resolved, 0, m_Parameter->DrawCount);
-        return {};
     }
 
-  private:
-    UPtr<Parameter> m_Parameter;
+    [[nodiscard]] static auto BuildBindings(const Parameter& Params) -> RHIShaderBindings {
+        RHIShaderBindings Bindings;
+        Bindings.SetBuffer("g_selectionMaskFrameView.frame", Params.FrameBuffer.ResolvedView());
+        Bindings.SetBuffer("g_selectionMaskFrameView.view", Params.ViewBuffer.ResolvedView());
+        Bindings.SetSampler("g_selectionMaskFrameView.linearSampler", RHISamplerView{.Sampler = Params.LinearSampler});
+        Bindings.SetBuffer("g_selectionMaskDraw.instances", Params.SelectedInstances.ResolvedView());
+        Bindings.SetBuffer("g_selectionMaskDraw.geometryTable.records", Params.GeometryTable.ResolvedView());
+        Bindings.SetBuffer("g_selectionMaskDraw.materials", Params.MaterialTable.ResolvedView());
+        return Bindings;
+    }
+
+    [[nodiscard]] static auto Record(const Parameter& Params) -> std::expected<RHIGraphicsCommandList, ErrorMessage> {
+        const auto  TargetView = Params.Mask.ResolvedView();
+        const auto* Target     = TargetView.Texture.TryGet();
+        if (!Target)
+            return std::unexpected(ErrorMessage("Selection mask pass target is not ready"));
+        const auto Indirect = Params.SelectedIndirect.ResolvedView();
+        if (Indirect.Buffer.GetState() == RHIRefState::Unknown)
+            return std::unexpected(ErrorMessage("Selection mask pass requires an indirect buffer"));
+        if (Params.DrawCount == 0)
+            return std::unexpected(ErrorMessage("Selection mask pass draw count is zero"));
+
+        RHIGraphicsCommandList Commands;
+        Commands.SetViewport(
+            0.0f, 0.0f, static_cast<Float32>(Target->GetWidth()), static_cast<Float32>(Target->GetHeight()));
+        Commands.SetScissorRect(0, 0, Target->GetWidth(), Target->GetHeight());
+        Commands.DrawIndirect(Indirect.Buffer, 0, Params.DrawCount);
+        return Commands;
+    }
 };
 
 } // namespace SoulEngine

@@ -347,8 +347,7 @@ auto EngineLoop::RenderLoop(std::stop_token Stop) -> void {
             Slot.RenderPacket = std::move(*RenderResult);
             // Attach after the move so the borrowed pointer names the packet-owned snapshot retained
             // through GPU completion.
-            if (Slot.RenderPacket.ImGuiSnapshot)
-                m_Editor.AttachPresentationOverlay(Slot.RenderPacket.CmdList, *Slot.RenderPacket.ImGuiSnapshot);
+            m_Editor.AttachPresentationOverlay(Slot.RenderPacket);
             // The newly published packet is now pending RHIThread consumption. RHIThread waits on this
             // false value.
             Slot.RhiConsumedRenderPacket = false;

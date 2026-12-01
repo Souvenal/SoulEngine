@@ -20,11 +20,35 @@ import Shader;
 
 namespace SoulEngine {
 
+[[nodiscard]] auto CollectShaderDefines(std::span<const ShaderEntry* const> Entries)
+    -> std::expected<std::vector<slang::PreprocessorMacroDesc>, ErrorMessage> {
+    std::vector<slang::PreprocessorMacroDesc> Defines;
+    for (const auto* Entry : Entries) {
+        for (const auto& [Name, Value] : Entry->Defines) {
+            const auto Existing = std::ranges::find(
+                Defines, StringView{Name}, [](const auto& Define) -> StringView { return Define.name; });
+            if (Existing == Defines.end()) {
+                Defines.push_back({.name = Name.c_str(), .value = Value.c_str()});
+                continue;
+            }
+            if (StringView{Existing->value} != Value)
+                return std::unexpected(
+                    ErrorMessage(Format("Shader define '{}' has conflicting values in the linked program", Name)));
+        }
+    }
+    return Defines;
+}
+
 [[nodiscard]] auto CreateSession(slang::IGlobalSession*                      GlobalSession,
                                  std::span<const slang::CompilerOptionEntry> CompilerOptions,
                                  std::span<const Path>                       IncludeDirs,
+                                 std::span<const ShaderEntry* const>         Entries,
                                  bool                                        bEnableRayTracing)
     -> std::expected<Slang::ComPtr<slang::ISession>, ErrorMessage> {
+    auto Defines = CollectShaderDefines(Entries);
+    if (!Defines)
+        return std::unexpected(std::move(Defines.error()));
+
     // Session concept: https://docs.shader-slang.org/en/latest/compilation-api.html#about-sessions My
     // understanding: a session holds caches and states for modules.
     slang::TargetDesc TargetDesc{.format  = SLANG_SPIRV,
@@ -59,6 +83,8 @@ namespace SoulEngine {
         .targets                  = &TargetDesc,
         .targetCount              = 1,
         .defaultMatrixLayoutMode  = SLANG_MATRIX_LAYOUT_ROW_MAJOR,
+        .preprocessorMacros       = Defines->data(),
+        .preprocessorMacroCount   = static_cast<SlangInt>(Defines->size()),
         .compilerOptionEntries    = CompilerOptions.data(),
         .compilerOptionEntryCount = static_cast<uint32_t>(CompilerOptions.size()),
     };
@@ -192,7 +218,8 @@ namespace SoulEngine {
             ErrorMessage("Graphics shader compile requires non-empty vertex and fragment entry points"));
     }
 
-    auto Session = CreateSession(m_GlobalSession.get(), m_CompilerOptions, Desc.IncludeDirs, false);
+    const std::array ShaderEntries{&Desc.Vertex, &Desc.Fragment};
+    auto Session = CreateSession(m_GlobalSession.get(), m_CompilerOptions, Desc.IncludeDirs, ShaderEntries, false);
     if (!Session)
         return std::unexpected(std::move(Session.error()));
 
@@ -287,7 +314,8 @@ namespace SoulEngine {
     if (Desc.Compute.EntryPoint.empty())
         return std::unexpected(ErrorMessage("Compute shader compile requires a non-empty entry point"));
 
-    auto Session = CreateSession(m_GlobalSession.get(), m_CompilerOptions, Desc.IncludeDirs, false);
+    const std::array ShaderEntries{&Desc.Compute};
+    auto Session = CreateSession(m_GlobalSession.get(), m_CompilerOptions, Desc.IncludeDirs, ShaderEntries, false);
     if (!Session)
         return std::unexpected(std::move(Session.error()));
 
@@ -367,7 +395,20 @@ namespace SoulEngine {
         }
     }
 
-    auto Session = CreateSession(m_GlobalSession.get(), m_CompilerOptions, Desc.IncludeDirs, true);
+    std::vector<const ShaderEntry*> ShaderEntries{&Desc.RayGeneration};
+    for (const auto& Entry : Desc.MissEntries)
+        ShaderEntries.push_back(&Entry);
+    for (const auto& Group : Desc.HitGroups) {
+        ShaderEntries.push_back(&*Group.ClosestHit);
+        if (Group.AnyHit)
+            ShaderEntries.push_back(&*Group.AnyHit);
+        if (Group.Intersection)
+            ShaderEntries.push_back(&*Group.Intersection);
+    }
+    for (const auto& Entry : Desc.CallableEntries)
+        ShaderEntries.push_back(&Entry);
+
+    auto Session = CreateSession(m_GlobalSession.get(), m_CompilerOptions, Desc.IncludeDirs, ShaderEntries, true);
     if (!Session)
         return std::unexpected(std::move(Session.error()));
 

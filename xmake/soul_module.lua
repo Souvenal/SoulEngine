@@ -10,9 +10,7 @@
 local soul_modules = {}
 
 -- Queued test registrations. Target creation is deferred until every module has
--- registered: a module's tests may link modules that are included later (RHI
--- tests link RHIVulkan.Impl), so the soul_modules lookup must run after all
--- includes() below.
+-- registered so test dependencies can resolve regardless of include order.
 local soul_pending_tests = {}
 
 -- Test helper function to create test targets for each module

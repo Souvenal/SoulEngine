@@ -1,5 +1,3 @@
-module;
-
 export module Core.Util.Types;
 
 import std;
@@ -16,9 +14,47 @@ export using Uint16 = std::uint16_t;
 export using Uint32 = std::uint32_t;
 export using Uint64 = std::uint64_t;
 
-// Clang (≤ 22.1.6) does not yet support <stdfloat> from C++23.
-export using Float32 = float;  // TODO: replace with std::float32_t when Clang supports it
-export using Float64 = double; // TODO: replace with std::float64_t when Clang supports it
+/// @brief A type identifier scoped to the current process.
+export using TypeId = Uint64;
+
+[[nodiscard]] auto AllocateTypeId() noexcept -> TypeId {
+    static std::atomic<TypeId> Next{1};
+    return Next.fetch_add(1, std::memory_order_relaxed);
+}
+
+/// @brief Returns the process-local ID assigned on the first call for T. Callable from any thread.
+export template <typename T>
+[[nodiscard]] auto TypeIdOf() noexcept -> TypeId {
+    static const TypeId Id = AllocateTypeId();
+    return Id;
+}
+
+// Binary16 is optional in C++23. The compiler macro selects the alias from the std module, with _Float16
+// as the fallback on targets that provide it.
+#if defined(__STDCPP_FLOAT16_T__)
+export using Float16 = std::float16_t;
+#elif defined(__FLT16_MANT_DIG__) && __FLT16_MANT_DIG__ == 11
+export using Float16 = _Float16;
+#else
+#error "SoulEngine Float16 requires std::float16_t or compiler support for _Float16"
+#endif
+
+// Keep the same types as ordinary floating-point literals and existing engine APIs.
+export using Float32 = float;
+export using Float64 = double;
+
+static_assert(sizeof(Float16) == 2);
+static_assert(sizeof(Float32) == 4 && std::numeric_limits<Float32>::is_iec559);
+static_assert(sizeof(Float64) == 8 && std::numeric_limits<Float64>::is_iec559);
+
+/// @brief Axis-aligned rectangle represented by its minimum and maximum coordinates.
+export template <typename T>
+struct Rect {
+    T MinX = {};
+    T MinY = {};
+    T MaxX = {};
+    T MaxY = {};
+};
 
 export using String     = std::string;
 export using StringView = std::string_view;

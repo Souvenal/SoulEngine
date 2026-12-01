@@ -14,10 +14,11 @@ soul_module("RHIVulkan", {
     packages = {"volk", "tracy", "vulkan-headers", "vulkan-memory-allocator", "glfw", "magic_enum", "imgui", "imgui-club", "hlslpp"},
     defines  = {"TRACY_VK_USE_SYMBOL_TABLE"},
     impl = {
-        deps     = {"Core", "RHI", "WindowSystem", "TaskGraph", "VMA"},
+        deps     = {"Core", "RHI", "Shader", "WindowSystem", "TaskGraph", "VMA"},
         packages = {"volk", "tracy", "vulkan-headers", "vulkan-memory-allocator", "glfw", "magic_enum", "imgui", "imgui-club", "hlslpp"},
         defines  = {"TRACY_VK_USE_SYMBOL_TABLE"},
         -- VMA.cpp belongs solely to target VMA; compiling it here would duplicate VMA_IMPLEMENTATION.
         excludes = {"VMA.cpp"},
     },
+    tests = {},
 })

@@ -30,6 +30,11 @@ Runtime shader rules for SoulEngine. Prefer Slang cross-platform features. Backe
 - Bindless resources use Slang's bindless-space handle types. A `DescriptorHandle<T>`, or its shorthand `T.Handle`, implicitly declares a bindless binding in Slang's bindless space; do not add an explicit unbounded texture array solely to implement bindless resources.
 - `[[vk::binding]]`, `[[binding]]`, `register(...)` allowed only in `Engine/Source/Runtime/ShaderCompiler/Tests/Slang/` or narrow backend/compiler fixtures.
 
+## Push Constants
+
+- Push-constant parameter paths must be unique across the linked shader program, including globals and all selected entry points. Two entry points must use distinct names for their push-constant parameters, even when their byte layouts match. Shader compilation reports duplicate paths.
+- To share one push constant across stages, use one declaration with a single parameter path.
+
 ## Modules
 
 - Shared engine modules live in `Engine/Shaders/`.

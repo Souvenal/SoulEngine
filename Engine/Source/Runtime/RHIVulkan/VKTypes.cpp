@@ -9,19 +9,33 @@ import vulkan;
 
 import Core;
 import RHI;
+import Shader;
+import std;
 
 import RHIVulkan.Capability;
+import magic_enum;
 
 namespace SoulEngine {
+
+auto AllocateVulkanObjectId() -> VulkanObjectId {
+    static std::atomic<VulkanObjectId> NextId{1};
+    return NextId.fetch_add(1, std::memory_order_relaxed);
+}
 
 auto ToVkFormat(RHIFormat Fmt) -> vk::Format {
     switch (Fmt) {
     case RHIFormat::R8_UNORM:
         return vk::Format::eR8Unorm;
+    case RHIFormat::R8G8_UNORM:
+        return vk::Format::eR8G8Unorm;
     case RHIFormat::R8G8B8A8_UNORM:
         return vk::Format::eR8G8B8A8Unorm;
     case RHIFormat::B8G8R8A8_UNORM:
         return vk::Format::eB8G8R8A8Unorm;
+    case RHIFormat::R8G8B8A8_SRGB:
+        return vk::Format::eR8G8B8A8Srgb;
+    case RHIFormat::B8G8R8A8_SRGB:
+        return vk::Format::eB8G8R8A8Srgb;
     case RHIFormat::D32_SFLOAT:
         return vk::Format::eD32Sfloat;
     case RHIFormat::D24_UNORM_S8_UINT:
@@ -40,6 +54,41 @@ auto ToVkFormat(RHIFormat Fmt) -> vk::Format {
         return vk::Format::eR32Sfloat;
     case RHIFormat::R32_UINT:
         return vk::Format::eR32Uint;
+    default:
+        return vk::Format::eUndefined;
+    }
+}
+
+auto ToRHIFormat(vk::Format Format) -> RHIFormat {
+    if (Format != vk::Format::eUndefined)
+        for (const auto Candidate : magic_enum::enum_values<RHIFormat>())
+            if (ToVkFormat(Candidate) == Format)
+                return Candidate;
+    return RHIFormat::Unknown;
+}
+
+auto ToVkVertexFormat(const ShaderValueType& ValueType) -> vk::Format {
+    if (ValueType.RowCount != 1 || ValueType.ColumnCount == 0 || ValueType.ColumnCount > 4)
+        return vk::Format::eUndefined;
+
+    // A scalar and its vector forms share a numeric type and differ in component count.
+    constexpr std::array FloatFormats{vk::Format::eR32Sfloat,
+                                      vk::Format::eR32G32Sfloat,
+                                      vk::Format::eR32G32B32Sfloat,
+                                      vk::Format::eR32G32B32A32Sfloat};
+    constexpr std::array IntFormats{
+        vk::Format::eR32Sint, vk::Format::eR32G32Sint, vk::Format::eR32G32B32Sint, vk::Format::eR32G32B32A32Sint};
+    constexpr std::array UintFormats{
+        vk::Format::eR32Uint, vk::Format::eR32G32Uint, vk::Format::eR32G32B32Uint, vk::Format::eR32G32B32A32Uint};
+
+    const auto Index = ValueType.ColumnCount - 1;
+    switch (ValueType.ScalarType) {
+    case ShaderScalarType::Float32:
+        return FloatFormats[Index];
+    case ShaderScalarType::Int32:
+        return IntFormats[Index];
+    case ShaderScalarType::Uint32:
+        return UintFormats[Index];
     default:
         return vk::Format::eUndefined;
     }
@@ -147,10 +196,12 @@ auto ToVkPipelineStages(RHISyncStage Stage) -> vk::PipelineStageFlags2 {
         Result |= vk::PipelineStageFlagBits2::eEarlyFragmentTests;
     if (magic_enum::enum_flags_test(Stage, RHISyncStage::LateFragmentTests))
         Result |= vk::PipelineStageFlagBits2::eLateFragmentTests;
-    if (magic_enum::enum_flags_test(Stage, RHISyncStage::Transfer))
-        Result |= vk::PipelineStageFlagBits2::eTransfer;
+    if (magic_enum::enum_flags_test(Stage, RHISyncStage::AllTransfer))
+        Result |= vk::PipelineStageFlagBits2::eAllTransfer;
     if (magic_enum::enum_flags_test(Stage, RHISyncStage::Host))
         Result |= vk::PipelineStageFlagBits2::eHost;
+    if (magic_enum::enum_flags_test(Stage, RHISyncStage::AllGraphics))
+        Result |= vk::PipelineStageFlagBits2::eAllGraphics;
     return Result;
 }
 

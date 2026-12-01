@@ -45,5 +45,5 @@ TEST_F(ShaderCompilerTest, CompileGraphicsProgramFromPath) {
     EXPECT_TRUE(IsValidSPIRV(Result->Code));
     EXPECT_EQ(Result->VertexEntryPointName, "VertexMain");
     EXPECT_EQ(Result->FragmentEntryPointName, "FragmentMain");
-    EXPECT_FALSE(Result->Reflection.Bindings.empty());
+    EXPECT_FALSE(Result->Reflection.BindingSets.empty());
 }

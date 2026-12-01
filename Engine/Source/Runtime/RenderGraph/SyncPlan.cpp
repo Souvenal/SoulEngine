@@ -14,100 +14,90 @@ import std;
 
 namespace SoulEngine {
 
-// Stage mapping
-// The prologue derives only the stage; the backend derives the native access mask and the image layout from
-// the view's (Usage, Access) at emission. The declared direction translates faithfully: a shader that
-// read-modify-writes (atomic append, counters) declares Read|Write on the view. Initial mapping is coarse:
-// shader accesses in graphics passes map to AllGraphics; Transfer/Compute/Indirect/Attachment kinds map
-// precisely. Refining precision is a table-data change, never a schema change.
-
-[[nodiscard]] auto ShaderStageFor(RHIPassType Class) -> RHISyncStage {
-    switch (Class) {
-    case RHIPassType::Graphics:
-        return RHISyncStage::AllGraphics;
-    case RHIPassType::Compute:
-        return RHISyncStage::ComputeShader;
-    case RHIPassType::RayTracing:
-        return RHISyncStage::RayTracingShader;
-    case RHIPassType::Transfer:
-        return RHISyncStage::Transfer;
+[[nodiscard]] auto InferStage(RHIBufferUsage Usage) -> RHISyncStage {
+    switch (Usage) {
+    case RHIBufferUsage::Indirect:
+        return RHISyncStage::DrawIndirect;
+    case RHIBufferUsage::TransferSrc:
+        return RHISyncStage::AllTransfer;
     default:
         return RHISyncStage::None;
     }
 }
 
-[[nodiscard]] auto BufferStageFor(RHIBufferUsage Usage, RHIPassType Class) -> RHISyncStage {
-    if (magic_enum::enum_flags_test(Usage, RHIBufferUsage::Indirect))
-        // The indirect buffer may be produced by an earlier compute pass (e.g. GPU culling); the DrawIndirect
-        // stage is exact here.
-        return RHISyncStage::DrawIndirect;
-    if (magic_enum::enum_flags_test(Usage, RHIBufferUsage::Constant) ||
-        magic_enum::enum_flags_test(Usage, RHIBufferUsage::Storage))
-        return ShaderStageFor(Class);
-    return RHISyncStage::None;
-}
-
-[[nodiscard]] auto TextureStageFor(RHITextureUsage Usage, RHIPassType Class) -> RHISyncStage {
-    if (magic_enum::enum_flags_test(Usage, RHITextureUsage::RenderTarget))
+[[nodiscard]] auto InferStage(RHITextureUsage Usage) -> RHISyncStage {
+    switch (Usage) {
+    case RHITextureUsage::RenderTarget:
         return RHISyncStage::ColorAttachmentOutput;
-    if (magic_enum::enum_flags_test(Usage, RHITextureUsage::DepthStencil))
+    case RHITextureUsage::DepthStencil:
         // Depth attachment writes, including the final store operation, may occur in either fragment-test
         // stage. This is synchronization coverage, not a request to force Early-Z or Late-Z execution.
         return RHISyncStage::EarlyFragmentTests | RHISyncStage::LateFragmentTests;
-    if (magic_enum::enum_flags_test(Usage, RHITextureUsage::TransferSrc) ||
-        magic_enum::enum_flags_test(Usage, RHITextureUsage::TransferDst))
-        return RHISyncStage::Transfer;
-    return ShaderStageFor(Class);
+    case RHITextureUsage::TransferSrc:
+    case RHITextureUsage::TransferDst:
+        return RHISyncStage::AllTransfer;
+    default:
+        return RHISyncStage::None;
+    }
 }
 
+// The backend maps the view's (Usage, Access) to its native access mask and image layout at emission.
+// The declared direction translates faithfully: a shader that read-modify-writes (atomic append, counters)
+// declares Read|Write on the view.
 [[nodiscard]] auto BuildPassPrologue(const RGPassNode& Node, const std::vector<RGResourceEntry>& Resources)
     -> RHIBarrierList {
-    RHIBarrierList Prologue = {};
+    RHIBarrierList Prologue     = {};
+    const auto     ResolveStage = [&](const auto& Decl) -> RHISyncStage {
+        if (Decl.Stage != RHISyncStage::None)
+            return Decl.Stage;
+        const auto InferredStage = InferStage(Decl.Usage);
+        return InferredStage == RHISyncStage::None ? Node.DefaultStage : InferredStage;
+    };
 
-    const auto AddBuffer = [&](const RGBufferViewData* Decl) {
-        const auto& Resource = Resources[Decl->Buffer.Index];
+    const auto AddBuffer = [&](const RGBufferViewDeclaration& Decl) {
+        const auto& Resource = Resources[Decl.Buffer.Index];
         const auto* Prop     = std::get_if<RGBufferProp>(&Resource.Prop);
         if (!Prop)
             return;
-        if (magic_enum::enum_flags_test(Decl->Usage, RHIBufferUsage::Constant) ||
-            magic_enum::enum_flags_test(Decl->Usage, RHIBufferUsage::TransferDst))
+        if (magic_enum::enum_flags_test(Decl.Usage, RHIBufferUsage::Constant) ||
+            magic_enum::enum_flags_test(Decl.Usage, RHIBufferUsage::TransferDst))
             return; // uniform-belt buffers are covered by the host-write
                     // visibility barrier; copy-dst targets are readback buffers
-        const auto Stage = BufferStageFor(Decl->Usage, Node.StageClass);
+        const auto Stage = ResolveStage(Decl);
         for (auto& T : Prologue.Buffers) {
             if (T.View.Buffer == Prop->Resolved) {
-                T.View.Usage  = T.View.Usage | Decl->Usage;
-                T.View.Access = T.View.Access | Decl->Access;
+                T.View.Usage  = T.View.Usage | Decl.Usage;
+                T.View.Access = T.View.Access | Decl.Access;
                 T.Stage       = T.Stage | Stage;
                 return;
             }
         }
         Prologue.Buffers.push_back(
-            {.View = {.Buffer = Prop->Resolved, .Access = Decl->Access, .Usage = Decl->Usage}, .Stage = Stage});
+            {.View = {.Buffer = Prop->Resolved, .Access = Decl.Access, .Usage = Decl.Usage}, .Stage = Stage});
     };
-    const auto AddTexture = [&](const RGTextureViewData* Decl) {
-        const auto& Resource = Resources[Decl->Texture.Index];
+    const auto AddTexture = [&](const RGTextureViewDeclaration& Decl) {
+        const auto& Resource = Resources[Decl.Texture.Index];
         const auto* Prop     = std::get_if<RGTextureProp>(&Resource.Prop);
         if (!Prop)
             return;
-        const auto Stage = TextureStageFor(Decl->Usage, Node.StageClass);
+        const auto Stage = ResolveStage(Decl);
         for (auto& T : Prologue.Textures) {
-            if (T.View.Texture == Prop->Resolved && T.View.Range.BaseMipLevel == Decl->Range.BaseMipLevel &&
-                T.View.Range.MipLevelCount == Decl->Range.MipLevelCount) {
-                T.View.Usage  = T.View.Usage | Decl->Usage;
-                T.View.Access = T.View.Access | Decl->Access;
+            if (T.View.Texture == Prop->Resolved && T.View.Range.BaseMipLevel == Decl.Range.BaseMipLevel &&
+                T.View.Range.MipLevelCount == Decl.Range.MipLevelCount) {
+                T.View.Usage  = T.View.Usage | Decl.Usage;
+                T.View.Access = T.View.Access | Decl.Access;
                 T.Stage       = T.Stage | Stage;
                 return;
             }
         }
         Prologue.Textures.push_back(
-            {.View  = {.Texture = Prop->Resolved, .Access = Decl->Access, .Usage = Decl->Usage, .Range = Decl->Range},
+            {.View  = {.Texture = Prop->Resolved, .Access = Decl.Access, .Usage = Decl.Usage, .Range = Decl.Range},
              .Stage = Stage});
     };
 
-    for (const auto* Decl : Node.Buffers)
+    for (const auto& Decl : Node.Buffers)
         AddBuffer(Decl);
-    for (const auto* Decl : Node.Textures)
+    for (const auto& Decl : Node.Textures)
         AddTexture(Decl);
     return Prologue;
 }

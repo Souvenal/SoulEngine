@@ -10,46 +10,30 @@ import std;
 
 namespace SoulEngine {
 
-/// @brief Terminal blit of a view's final output into the swapchain.
-///
-/// The class IS the graph's TPass: a typed NON-pipeline transfer pass (no BuildPipelineRequest), constructed
-/// with its Parameter. This is the only present path: the backend resolves the acquired swapchain image,
-/// which stays backend-private. NeverPrune — the pass writes no graph resource, so without the marker pruning
-/// would drop the frame's present.
-export class BlitToSwapchainPass final : public IRHITransferPass {
+/// @brief Blits a view's final color into its viewport on the imported backbuffer.
+export class BlitToSwapchainPass {
   public:
-    static constexpr StringView Name       = "BlitToSwapchainPass";
-    static constexpr bool       NeverPrune = true;
-    [[nodiscard]] auto          GetName() const noexcept -> StringView override {
-        return Name;
-    }
+    static constexpr StringView  Name = "BlitToSwapchainPass";
+    static constexpr RHIPassType Type = RHIPassType::Transfer;
 
     struct Parameter {
-        RGTextureView<RHITextureUsage::TransferSrc, RHIAccess::Read> Source;
+        RGTextureView<RHITextureUsage::TransferSrc, RHIAccess::Read>  Source;
+        RGTextureView<RHITextureUsage::TransferDst, RHIAccess::Write> Target;
         // Destination rectangle on the swapchain, in physical pixels (the camera's Viewport).
-        Uint32                                                       DstX      = 0;
-        Uint32                                                       DstY      = 0;
-        Uint32                                                       DstWidth  = 0;
-        Uint32                                                       DstHeight = 0;
+        Rect<Uint64>                                                  Destination = {};
     };
 
-    BlitToSwapchainPass(UPtr<Parameter> In) : m_Parameter(std::move(In)) {}
+    /// @brief Records a pixel blit for RHI to clip against the acquired backbuffer.
+    [[nodiscard]] static auto Record(const Parameter& Params) -> std::expected<RHITransferCommandList, ErrorMessage> {
+        const auto SourceView = Params.Source.ResolvedView();
+        const auto TargetView = Params.Target.ResolvedView();
+        if (SourceView.Texture.GetState() == RHIRefState::Unknown || !TargetView)
+            return std::unexpected(ErrorMessage("Presentation blit requires a source and backbuffer"));
 
-    [[nodiscard]] auto Record() -> std::expected<void, ErrorMessage> override {
-        m_Commands.clear();
-        if (!m_Parameter->Source.Resolved)
-            return std::unexpected(ErrorMessage("Blit-to-swapchain source is not ready"));
-        // step 1: blit the whole source target into the destination rectangle
-        BlitToSwapchain(m_Parameter->Source.Resolved,
-                        m_Parameter->DstX,
-                        m_Parameter->DstY,
-                        m_Parameter->DstWidth,
-                        m_Parameter->DstHeight);
-        return {};
+        RHITransferCommandList Commands;
+        Commands.Blit(SourceView, TargetView, Params.Destination);
+        return Commands;
     }
-
-  private:
-    UPtr<Parameter> m_Parameter;
 };
 
 } // namespace SoulEngine

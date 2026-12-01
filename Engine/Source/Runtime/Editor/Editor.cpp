@@ -231,12 +231,12 @@ auto Editor::BeginFrame(ImDrawDataSnapshot& Snapshot) -> void {
     Snapshot.SnapUsingSwap(DrawData, ImGui::GetTime());
 }
 
-auto Editor::AttachPresentationOverlay(RenderPassList& CmdList, ImDrawDataSnapshot& Snapshot) -> void {
-    if (!Snapshot.DrawData.Valid)
+auto Editor::AttachPresentationOverlay(RenderResult& Frame) -> void {
+    if (!Frame.ImGuiSnapshot || !Frame.ImGuiSnapshot->DrawData.Valid)
         return;
 
-    CmdList.ImGuiPresentationOverlay = RHIImGuiPresentationOverlayCmd{
-        .Snapshot     = &Snapshot,
+    Frame.ImGuiPresentationOverlay = RHIImGuiPresentationOverlay{
+        .Snapshot     = Frame.ImGuiSnapshot.get(),
         .TextureQueue = &m_TextureQueue,
         .TextureMutex = &m_TextureQueueMutex,
     };

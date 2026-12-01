@@ -32,7 +32,7 @@ export struct VulkanImageState {
     vk::AccessFlags2        access      = vk::AccessFlagBits2::eNone;
     vk::ImageLayout         layout      = vk::ImageLayout::eUndefined;
     Uint32                  queueFamily = vk::QueueFamilyIgnored;
-    bool                    isWrite     = false;
+    bool                    isWrite     = false; ///< A prior write forces a barrier even when states match.
 };
 
 /// @brief Per-subresource tracking key: (image, single aspect bit, mip level, array layer).
@@ -94,7 +94,7 @@ export class VulkanImageTracker {
 export struct VulkanBufferState {
     vk::PipelineStageFlags2 stage   = vk::PipelineStageFlagBits2::eNone;
     vk::AccessFlags2        access  = vk::AccessFlagBits2::eNone;
-    bool                    isWrite = false;
+    bool                    isWrite = false; ///< A prior write forces a barrier even when states match.
 };
 
 /// @brief Device-level buffer state tracker shared by Vulkan command recording.

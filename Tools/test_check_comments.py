@@ -216,6 +216,31 @@ class BriefRuleTest(CheckerCase):
         result = run_checker(str(fixture))
         self.assertEqual(result.returncode, 0, result.stdout)
 
+    def test_standalone_signed_notes_in_function_body_are_ok(self):
+        for handle in ("Reviewer", "another-maintainer_2"):
+            with self.subTest(handle=handle):
+                fixture = self.write_fixture(
+                    "note.cpp",
+                    "void Function() {\n"
+                    f"    /// @note **{handle}:** This describes an implementation detail.\n"
+                    "    /// This continuation belongs to the note.\n"
+                    "    return;\n"
+                    "}\n",
+                )
+                result = run_checker(str(fixture))
+                self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_regular_multiline_note_without_brief_is_error(self):
+        fixture = self.write_fixture(
+            "note.cpp",
+            "/// @note This is a regular note.\n"
+            "/// This continuation belongs to the note.\n"
+            "void Function();\n",
+        )
+        result = run_checker(str(fixture))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"{fixture}:1: multi-line /// block without @brief", result.stdout)
+
 
 class FixReflowTest(CheckerCase):
     def test_fix_joins_early_wrapped_pair(self):

@@ -17,23 +17,40 @@ import RHIVulkan.Types;
 import RHIVulkan.Context;
 import RHIVulkan.Debug;
 import RHIVulkan.Staging;
+import RHIVulkan.Swapchain;
 
 namespace SoulEngine {
 
+/// @brief Holds the native image allocation and views for one texture.
+struct AllocatedTextureProp {
+    vk::Image                        Image         = nullptr;
+    VmaAllocation                    Allocation    = nullptr;
+    vk::raii::ImageView              ImageView     = nullptr; ///< Whole-chain default view.
+    std::vector<vk::raii::ImageView> MipViews      = {};      ///< One level-1 view per mip.
+    // Non-owning: the tracker lives in VulkanResourceContext and outlives all textures (deferred deletion
+    // drains before device shutdown).
+    VulkanImageTracker*              ImageTracker  = nullptr;
+    // Non-owning: the queue lives in VulkanResourceContext and outlives all textures.
+    VulkanDeferredDeletionQueue*     DeferredQueue = nullptr;
+};
+
+/// @brief Borrows the device-owned swapchain that supplies the active image and view on the RHI thread.
+export struct BackBufferTextureProp {
+    std::reference_wrapper<const VulkanSwapchain> Swapchain;
+};
+
 /// @brief Unified backend texture: one identity covering sampled and render-target roles.
 ///
-/// Usage bits come from the creation Desc union. Owns VkImage + whole-chain VkImageView + per-mip
-/// VkImageViews + the VMA allocation lifecycle directly (no intermediate device-texture wrapper). Creation is
-/// synchronous and byte-free (same contract as persistent buffers); texel data flows separately through
-/// UploadTexture, staged into the staging belt's frame-start image lane (→ TransferDst → ShaderReadOnly
-/// through the image tracker) — this class performs no upload.
+/// Allocated textures own their VkImage, views, and VMA allocation. A backbuffer borrows its image and view
+/// for the current frame. UploadTexture stages texels separately through the staging belt's frame-start
+/// image lane.
 export class VulkanTexture final : public RHITexture {
   public:
-    /// @brief Forward the identity to the RHI base; prefer Create().
-    ///
-    /// Direct construction is public for make_unique. Create owns validation and fills the native handles;
-    /// the constructor only forwards the identity to the RHI base.
-    VulkanTexture(String Name, const RHITextureDesc& Desc);
+    /// @brief Adopts a prepared native allocation. Public for Create's make_unique call.
+    VulkanTexture(String Name, const RHITextureDesc& Desc, AllocatedTextureProp Prop);
+
+    /// @brief Adopts a borrowed image backing for a logical texture.
+    VulkanTexture(String Name, const RHITextureDesc& Desc, BackBufferTextureProp Prop);
 
     /// @brief Destruction runs on the RHI thread (deferred-deletion drain).
     ///
@@ -51,24 +68,29 @@ export class VulkanTexture final : public RHITexture {
     [[nodiscard]] static auto Create(const VulkanResourceContext& Context, StringView Name, const RHITextureDesc& Desc)
         -> std::expected<UPtr<VulkanTexture>, ErrorMessage>;
 
+    /// @brief Borrows the requested backing read-only if it is the active alternative.
+    template <typename T>
+    [[nodiscard]] auto GetProp() const -> std::optional<std::reference_wrapper<const T>> {
+        if (const auto* Prop = std::get_if<T>(&m_Prop))
+            return std::cref(*Prop);
+        return std::nullopt;
+    }
+
+    /// @brief Returns the width, using the current swapchain extent for the backbuffer.
+    [[nodiscard]] auto GetWidth() const noexcept -> Uint32 override;
+    /// @brief Returns the height, using the current swapchain extent for the backbuffer.
+    [[nodiscard]] auto GetHeight() const noexcept -> Uint32 override;
+    /// @brief Returns the texture format, using the current swapchain surface format for the backbuffer.
+    [[nodiscard]] auto GetFormat() const noexcept -> RHIFormat override;
+    /// @brief Returns the native image on the RHI thread, resolving the backbuffer from this frame's acquire.
     [[nodiscard]] auto GetVkImage() const -> vk::Image;
+    /// @brief Returns the default native view on the RHI thread.
     [[nodiscard]] auto GetVkImageView() const -> vk::ImageView;
     /// Per-mip level-1 view. Precondition: Mip < GetMipLevelCount().
     [[nodiscard]] auto GetVkImageView(Uint32 Mip) const -> vk::ImageView;
 
   private:
-    VmaAllocator                     m_Allocator     = nullptr; ///< VMA allocator that owns the image allocation
-    vk::Image                        m_Image         = nullptr;
-    VmaAllocation                    m_Allocation    = nullptr;
-    vk::raii::ImageView              m_ImageView     = nullptr; ///< whole-chain default view
-    // One level-1 view per mip; GetVkImageView(Mip) indexes this. The whole-chain default view above stays
-    // the default binding for existing call sites (D2).
-    std::vector<vk::raii::ImageView> m_MipViews      = {};
-    // Non-owning: the tracker lives in VulkanResourceContext and outlives all textures (deferred deletion
-    // drains before device shutdown).
-    VulkanImageTracker*              m_ImageTracker  = nullptr;
-    // Non-owning: the queue lives in VulkanResourceContext and outlives all textures.
-    VulkanDeferredDeletionQueue*     m_DeferredQueue = nullptr;
+    std::variant<AllocatedTextureProp, BackBufferTextureProp> m_Prop;
 };
 
 // VulkanTextureManager — creation dispatch and upload front-end

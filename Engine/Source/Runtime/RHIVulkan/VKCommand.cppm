@@ -5,67 +5,29 @@ import RHI;
 import vulkan;
 import std;
 
-import RHIVulkan.Types;
-import RHIVulkan.Context;
-import RHIVulkan.Capability;
-import RHIVulkan.Swapchain;
-import RHIVulkan.Buffer;
-import RHIVulkan.Readback;
 import RHIVulkan.Pipeline;
-import RHIVulkan.RayTracingPipeline;
-import RHIVulkan.Sampler;
-import RHIVulkan.Texture;
-import RHIVulkan.Descriptor;
-import RHIVulkan.AccelerationStructure;
-import RHIVulkan.ShaderBindingSet;
-import Shader;
 
 namespace SoulEngine {
 
-/// Shared Vulkan command execution context and operations.
-export class VulkanCmdVisitor {
+export class VulkanGraphicsCmdVisitor final {
   public:
-    VulkanCmdVisitor(const VulkanCmdVisitor&)                    = delete;
-    auto operator=(const VulkanCmdVisitor&) -> VulkanCmdVisitor& = delete;
-    VulkanCmdVisitor(VulkanCmdVisitor&&)                         = delete;
-    auto operator=(VulkanCmdVisitor&&) -> VulkanCmdVisitor&      = delete;
-    virtual ~VulkanCmdVisitor()                                  = default;
-
-    template <typename T>
-    auto operator()(const T&) -> void {
-        Error = ErrorMessage("Command is not supported by this Vulkan pass visitor");
-    }
-
-    /// @brief Bind a pipeline-owned shader binding set for the current pass.
-    ///
-    /// Applies the committed dynamic-offset and push-constant snapshot.
-    auto BindShaderBindingSet(VulkanShaderBindingSet& BindingSet, vk::PipelineBindPoint BindPoint) -> void;
-
-    [[nodiscard]] auto GetError() const -> const std::optional<ErrorMessage>& {
-        return Error;
-    }
-
-  protected:
-    VulkanCmdVisitor(vk::raii::CommandBuffer& InBuffer, VulkanResourceContext& InResourceContext)
-        : Buf(InBuffer), ResourceContext(InResourceContext) {}
-
-    vk::raii::CommandBuffer&    Buf;
-    VulkanResourceContext&      ResourceContext;
-    std::optional<ErrorMessage> Error = std::nullopt;
-};
-
-export class VulkanGraphicsCmdVisitor final : public VulkanCmdVisitor {
-  public:
-    using VulkanCmdVisitor::operator();
-
+    VulkanGraphicsCmdVisitor(const VulkanGraphicsCmdVisitor&)                    = delete;
+    auto operator=(const VulkanGraphicsCmdVisitor&) -> VulkanGraphicsCmdVisitor& = delete;
+    /// @brief Transfers ownership of the active rendering scope.
+    VulkanGraphicsCmdVisitor(VulkanGraphicsCmdVisitor&& Other) noexcept;
     ~VulkanGraphicsCmdVisitor();
 
-    VulkanGraphicsCmdVisitor(VulkanGraphicsPipeline&       Pipeline,
-                             const RHIGraphicsAttachments& Attachments,
-                             vk::raii::CommandBuffer&      InBuffer,
-                             VulkanResourceContext&        InResourceContext);
+    /// @brief Prepares the bindings and starts rendering with the pass attachments.
+    [[nodiscard]] static auto Create(VulkanGraphicsPipeline&       Pipeline,
+                                     const RHIShaderBindings&      Bindings,
+                                     const RHIGraphicsAttachments& Attachments,
+                                     vk::raii::CommandBuffer&      Buf)
+        -> std::expected<VulkanGraphicsCmdVisitor, ErrorMessage>;
 
-    auto BeginRendering(const RHIGraphicsAttachments& Attachments) -> void;
+    /// @brief Returns the pass recording error, if any.
+    [[nodiscard]] auto GetError() const -> const std::optional<ErrorMessage>& {
+        return m_Error;
+    }
 
     auto operator()(const RHISetViewportCmd& Cmd) -> void;
 
@@ -76,56 +38,80 @@ export class VulkanGraphicsCmdVisitor final : public VulkanCmdVisitor {
     auto operator()(const RHIDrawIndirectCmd& Cmd) -> void;
 
   private:
-    VulkanGraphicsPipeline& m_Pipeline;
-    bool                    m_IsRendering         = false;
-    vk::Extent2D            m_CurrentRenderExtent = {1, 1};
-    std::vector<RHIFormat>  m_CurrentColorFormats = {};
-    RHIFormat               m_CurrentDepthFormat  = RHIFormat::Unknown;
+    /// @brief Takes ownership of the rendering scope already begun on InBuffer.
+    explicit VulkanGraphicsCmdVisitor(vk::raii::CommandBuffer& InBuffer) : m_Buf(InBuffer) {}
+
+    vk::raii::CommandBuffer&    m_Buf;
+    std::optional<ErrorMessage> m_Error       = std::nullopt;
+    bool                        m_IsRendering = true;
 };
 
-export class VulkanComputeCmdVisitor final : public VulkanCmdVisitor {
+export class VulkanComputeCmdVisitor final {
   public:
-    using VulkanCmdVisitor::operator();
+    VulkanComputeCmdVisitor(const VulkanComputeCmdVisitor&)                    = delete;
+    auto operator=(const VulkanComputeCmdVisitor&) -> VulkanComputeCmdVisitor& = delete;
+    VulkanComputeCmdVisitor(VulkanComputeCmdVisitor&&) noexcept                = default;
 
-    VulkanComputeCmdVisitor(VulkanComputePipeline&   Pipeline,
-                            vk::raii::CommandBuffer& InBuffer,
-                            VulkanResourceContext&   InResourceContext);
+    /// @brief Prepares and binds the compute pipeline's shader parameters before dispatch.
+    [[nodiscard]] static auto
+    Create(VulkanComputePipeline& Pipeline, const RHIShaderBindings& Bindings, vk::raii::CommandBuffer& Buf)
+        -> std::expected<VulkanComputeCmdVisitor, ErrorMessage>;
 
     auto operator()(const RHIDispatchCmd& Cmd) -> void;
 
   private:
-    VulkanComputePipeline& m_Pipeline;
+    /// @brief Borrows the command buffer with the compute pipeline already bound.
+    explicit VulkanComputeCmdVisitor(vk::raii::CommandBuffer& InBuffer) : m_Buf(InBuffer) {}
+
+    vk::raii::CommandBuffer& m_Buf;
 };
 
-export class VulkanRayTracingCmdVisitor final : public VulkanCmdVisitor {
+export class VulkanRayTracingCmdVisitor final {
   public:
-    using VulkanCmdVisitor::operator();
+    VulkanRayTracingCmdVisitor(const VulkanRayTracingCmdVisitor&)                    = delete;
+    auto operator=(const VulkanRayTracingCmdVisitor&) -> VulkanRayTracingCmdVisitor& = delete;
+    VulkanRayTracingCmdVisitor(VulkanRayTracingCmdVisitor&&) noexcept                = default;
 
-    VulkanRayTracingCmdVisitor(VulkanRayTracingPipeline& Pipeline,
-                               vk::raii::CommandBuffer&  InBuffer,
-                               VulkanResourceContext&    InResourceContext);
+    /// @brief Prepares and binds the ray tracing pipeline's shader parameters before tracing rays.
+    [[nodiscard]] static auto
+    Create(VulkanRayTracingPipeline& Pipeline, const RHIShaderBindings& Bindings, vk::raii::CommandBuffer& Buf)
+        -> std::expected<VulkanRayTracingCmdVisitor, ErrorMessage>;
 
     auto operator()(const RHITraceRaysCmd& Cmd) -> void;
 
   private:
+    /// @brief Borrows the command buffer and the bound pipeline that supplies the shader binding table.
+    VulkanRayTracingCmdVisitor(vk::raii::CommandBuffer& InBuffer, VulkanRayTracingPipeline& Pipeline)
+        : m_Buf(InBuffer), m_Pipeline(Pipeline) {}
+
+    vk::raii::CommandBuffer&  m_Buf;
     VulkanRayTracingPipeline& m_Pipeline;
 };
 
-export class VulkanTransferCmdVisitor final : public VulkanCmdVisitor {
+export class VulkanTransferCmdVisitor final {
   public:
-    using VulkanCmdVisitor::operator();
+    VulkanTransferCmdVisitor(const VulkanTransferCmdVisitor&)                    = delete;
+    auto operator=(const VulkanTransferCmdVisitor&) -> VulkanTransferCmdVisitor& = delete;
 
-    VulkanTransferCmdVisitor(vk::raii::CommandBuffer& InBuffer,
-                             VulkanResourceContext&   InResourceContext,
-                             VulkanSwapchain&         InSwapchain)
-        : VulkanCmdVisitor(InBuffer, InResourceContext), m_Swapchain(InSwapchain) {}
+    /// @brief Records transfer commands into InBuffer.
+    explicit VulkanTransferCmdVisitor(vk::raii::CommandBuffer& InBuffer) : m_Buf(InBuffer) {}
 
-    auto operator()(const RHIBlitToSwapchainCmd& Cmd) -> void;
+    /// @brief Returns the pass recording error, if any.
+    [[nodiscard]] auto GetError() const -> const std::optional<ErrorMessage>& {
+        return m_Error;
+    }
+
+    /// @brief Resolves and records the blit to the selected target mip on the RHI thread.
+    auto operator()(const RHIBlitCmd& Cmd) -> void;
+
+    /// @brief Records a blit using edges relative to the target mip on the RHI thread.
+    auto operator()(const RHIBlitNormalizedCmd& Cmd) -> void;
 
     auto operator()(const RHIReadbackTextureCmd& Cmd) -> void;
 
   private:
-    VulkanSwapchain& m_Swapchain;
+    vk::raii::CommandBuffer&    m_Buf;
+    std::optional<ErrorMessage> m_Error = std::nullopt;
 };
 
 } // namespace SoulEngine

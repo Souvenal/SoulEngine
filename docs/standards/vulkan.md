@@ -33,7 +33,7 @@ vk::SwapchainCreateInfoKHR SwapchainCI;
 vk::CommandPoolCreateInfo  PoolCI;
 vk::PipelineLayoutCreateInfo TempLayoutCI;
 vk::DeviceCreateInfo       DevCI;
-auto                       VertexInputCI = ShaderStates->GetPipelineVertexInputStateCI();
+vk::PipelineVertexInputStateCreateInfo VertexInputCI;
 ```
 
 The suffix keeps variable names compact while making it immediately obvious that the variable is a CreateInfo struct, not the resulting object.

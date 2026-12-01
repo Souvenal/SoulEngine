@@ -28,14 +28,6 @@ using namespace SoulEngine;
     };
 }
 
-[[nodiscard]] auto FindBinding(const ShaderReflection& ReflectionValue, StringView ParameterPath)
-    -> const ShaderBinding* {
-    const auto It = std::ranges::find_if(ReflectionValue.Bindings, [ParameterPath](const ShaderBinding& Candidate) {
-        return Candidate.ParameterPath == ParameterPath;
-    });
-    return It == ReflectionValue.Bindings.end() ? nullptr : &*It;
-}
-
 class RayTracingCompilerTest : public ::testing::Test {
   protected:
     static inline Path m_ShaderPath                  = {};
@@ -82,32 +74,36 @@ TEST_F(RayTracingCompilerTest, ReflectsTopLevelAccelerationStructureAndStorageOu
     auto Result = ShaderCompiler::Get().CompileRayTracing(MakeCompileDesc(m_ShaderPath));
     ASSERT_TRUE(Result.has_value()) << Result.error().ToString();
 
-    const auto* Tlas = FindBinding(Result->Reflection, "g_tlas");
-    ASSERT_NE(Tlas, nullptr);
-    EXPECT_EQ(Tlas->Set, 0U);
-    EXPECT_EQ(Tlas->BindingIndex, 0U);
-    EXPECT_EQ(Tlas->Type, ShaderResourceType::AccelerationStructure);
+    const auto TlasLocation = Result->Reflection.FindBinding("g_tlas");
+    ASSERT_TRUE(TlasLocation.has_value());
+    EXPECT_EQ(TlasLocation->first, 0U);
+    const auto& Tlas = TlasLocation->second;
+    EXPECT_EQ(Tlas.BindingIndex, 0U);
+    EXPECT_EQ(Tlas.Type, ShaderResourceType::AccelerationStructure);
 
-    const auto* Output = FindBinding(Result->Reflection, "g_output");
-    ASSERT_NE(Output, nullptr);
-    EXPECT_EQ(Output->Set, 0U);
-    EXPECT_EQ(Output->BindingIndex, 1U);
-    EXPECT_EQ(Output->Type, ShaderResourceType::Texture);
-    EXPECT_EQ(Output->Access, ShaderBindingAccess::ReadWrite);
+    const auto OutputLocation = Result->Reflection.FindBinding("g_output");
+    ASSERT_TRUE(OutputLocation.has_value());
+    EXPECT_EQ(OutputLocation->first, 0U);
+    const auto& Output = OutputLocation->second;
+    EXPECT_EQ(Output.BindingIndex, 1U);
+    EXPECT_EQ(Output.Type, ShaderResourceType::Texture);
+    EXPECT_EQ(Output.Access, ShaderBindingAccess::ReadWrite);
 }
 
 TEST_F(RayTracingCompilerTest, ReflectsParameterBlockTopLevelAccelerationStructure) {
     auto Result = ShaderCompiler::Get().CompileRayTracing(MakeCompileDesc(m_ParameterBlockShaderPath));
     ASSERT_TRUE(Result.has_value()) << Result.error().ToString();
 
-    const auto* Tlas = FindBinding(Result->Reflection, "g_rayTracingResources.tlas");
-    ASSERT_NE(Tlas, nullptr);
-    EXPECT_EQ(Tlas->Type, ShaderResourceType::AccelerationStructure);
+    const auto TlasBinding = Result->Reflection.FindBinding("g_rayTracingResources.tlas");
+    ASSERT_TRUE(TlasBinding.has_value());
+    const auto& Tlas = TlasBinding->second;
+    EXPECT_EQ(Tlas.Type, ShaderResourceType::AccelerationStructure);
 
-    const auto* Output = FindBinding(Result->Reflection, "g_rayTracingResources.output");
-    ASSERT_NE(Output, nullptr);
-    EXPECT_EQ(Output->Type, ShaderResourceType::Texture);
-    EXPECT_EQ(Output->Access, ShaderBindingAccess::ReadWrite);
+    const auto OutputBinding = Result->Reflection.FindBinding("g_rayTracingResources.output");
+    ASSERT_TRUE(OutputBinding.has_value());
+    const auto& Output = OutputBinding->second;
+    EXPECT_EQ(Output.Type, ShaderResourceType::Texture);
+    EXPECT_EQ(Output.Access, ShaderBindingAccess::ReadWrite);
 }
 
 TEST_F(RayTracingCompilerTest, CompilesPhysicalStorageBdaAndReflectsFixedMetadataBinding) {
@@ -115,10 +111,11 @@ TEST_F(RayTracingCompilerTest, CompilesPhysicalStorageBdaAndReflectsFixedMetadat
     ASSERT_TRUE(Result.has_value()) << Result.error().ToString();
     EXPECT_FALSE(Result->Code.empty());
 
-    const auto* Metadata = FindBinding(Result->Reflection, "g_bdaMetadata.metadata");
-    ASSERT_NE(Metadata, nullptr);
-    EXPECT_EQ(Metadata->Type, ShaderResourceType::StorageBuffer);
-    EXPECT_EQ(Metadata->ArrayCount, 1U);
+    const auto MetadataBinding = Result->Reflection.FindBinding("g_bdaMetadata.metadata");
+    ASSERT_TRUE(MetadataBinding.has_value());
+    const auto& Metadata = MetadataBinding->second;
+    EXPECT_EQ(Metadata.Type, ShaderResourceType::StorageBuffer);
+    EXPECT_EQ(Metadata.ArrayCount, 1U);
 }
 
 TEST_F(RayTracingCompilerTest, CompilesMultipleMissEntriesAndHitGroups) {

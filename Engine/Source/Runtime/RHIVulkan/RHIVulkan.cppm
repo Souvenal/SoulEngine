@@ -10,7 +10,6 @@ export module RHIVulkan;
 
 // A little trick here: we use factory for RHI backend, thus no need for exporting symbols.
 import RHIVulkan.RenderDevice;
-export import RHIVulkan.RayTracingPipeline;
 
 import RHI;
 import Core;

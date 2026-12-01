@@ -4,6 +4,7 @@ export module RenderGraph.Types;
 
 import Core;
 import RHI;
+import ShaderCompiler;
 
 import std;
 
@@ -35,113 +36,6 @@ export struct RGBuffer {
         return Index != kRGInvalidIndex;
     }
     [[nodiscard]] auto operator==(const RGBuffer&) const noexcept -> bool = default;
-};
-
-/// @brief Type-erased texture view record: identity, role, extent, access, and the graph-resolved resource.
-///
-/// The graph's erased machinery manipulates views through this one non-template type. Pass Parameter fields
-/// use the RGTextureView template below; every specialization derives from this record.
-export struct RGTextureViewData {
-    RGTexture           Texture  = {};
-    RHITextureUsage     Usage    = RHITextureUsage::None;
-    RHISubresourceRange Range    = {};
-    RHIAccess           Access   = {};
-    RHIRef<RHITexture>  Resolved = {}; ///< Graph-resolved resource; valid from pass execution time on.
-
-    /// @brief The ready RHI view over Resolved, built from the declared usage, range, and access.
-    [[nodiscard]] auto ResolvedView() const -> RHITextureView {
-        return {.Texture = Resolved, .Access = Access, .Usage = Usage, .Range = Range};
-    }
-};
-
-/// @brief A pass's texture declaration: role (usage bits) and access ride the template arguments; the wiring
-/// site assigns the resource identity only.
-///
-/// The pass alone knows how it consumes the resource. With role and access in the field type, the Parameter
-/// stays an aggregate and the wiring site initializes each field by name with the identity alone (`{.Output =
-/// Target}`); assigning a whole record to a field is ill-formed, so the declared role cannot be reset. At
-/// Compile the graph fills `.Resolved` with the realized (or imported) resource; pass execution builds the
-/// ready RHI view from the declared usage, range, and access on demand via ResolvedView().
-export template <RHITextureUsage U, RHIAccess A>
-struct RGTextureView : RGTextureViewData {
-    // Base members take no declaration-site defaults from here, so the declared role lands in the ctor body.
-    RGTextureView() {
-        Usage  = U;
-        Access = A;
-    }
-    RGTextureView(RGTexture In) : RGTextureView() {
-        Texture = In;
-    }
-};
-
-/// @brief Type-erased buffer view record: identity, role, access, and the graph-resolved resource.
-///
-/// Same contract as RGTextureViewData. Pass Parameter fields use the RGBufferView template below; every
-/// specialization derives from this record.
-export struct RGBufferViewData {
-    RGBuffer          Buffer   = {};
-    RHIBufferUsage    Usage    = RHIBufferUsage::Unknown;
-    RHIAccess         Access   = {};
-    RHIRef<RHIBuffer> Resolved = {}; ///< Graph-resolved resource; valid from pass execution time on.
-
-    /// @brief The ready RHI view over Resolved, built from the declared usage and access.
-    [[nodiscard]] auto ResolvedView() const -> RHIBufferView {
-        return {.Buffer = Resolved, .Access = Access, .Usage = Usage};
-    }
-};
-
-/// @brief A pass's buffer declaration: role (usage bits) and access ride the template arguments; the wiring
-/// site assigns the resource identity only.
-///
-/// Same contract as RGTextureView.
-export template <RHIBufferUsage U, RHIAccess A>
-struct RGBufferView : RGBufferViewData {
-    // Base members take no declaration-site defaults from here, so the declared role lands in the ctor body.
-    RGBufferView() {
-        Usage  = U;
-        Access = A;
-    }
-    RGBufferView(RGBuffer In) : RGBufferView() {
-        Buffer = In;
-    }
-};
-
-/// @brief One registered pass.
-///
-/// The graph stores only what ordering, pruning, and pipeline binding need; the concrete pass type hides
-/// behind the IRHIPass base. Accesses ride the two view pointer lists (one per resource kind); direction
-/// lives on each view's Access field, so consumers (ordering, pruning, usage check, prologue) walk exactly
-/// the lists they need.
-export struct RGPassNode {
-    String Name = {};
-
-    // Pass-type static markers, read from TPass at AddPass.
-    bool NeverPrune  = false; ///< TPass::NeverPrune — pruning must never drop this pass
-    bool HasPipeline = false; ///< TPass declares BuildPipelineRequest()
-
-    /// @brief The pass, constructed at registration.
-    ///
-    /// Every pointer in `Buffers`/`Textures` leads into this object's Parameter. Pruning drops the whole
-    /// node; Compile moves the survivors into the frame list.
-    UPtr<IRHIPass> Pass = nullptr;
-
-    /// @brief The pass's buffer views: pointers into the pass's Parameter.
-    std::vector<RGBufferViewData*>  Buffers  = {};
-    /// @brief The pass's texture views: pointers into the pass's Parameter.
-    std::vector<RGTextureViewData*> Textures = {};
-
-    /// @brief Coarse pipeline class of the pass, detected statically from TPass's RHI pass base at AddPass.
-    ///
-    /// Combined with Usage and Access it fixes a transition's stage/access without shader reflection.
-    RHIPassType StageClass = RHIPassType::Unknown;
-
-    /// @brief Pass indices that must execute before this one (last-writer chain).
-    std::vector<Uint32> Dependencies = {};
-
-    /// @brief PipelineRegistry key when HasPipeline (type-hash of TPass).
-    ///
-    /// The graph is type-erased after AddPass, so readiness queries go through this key.
-    String PipelineKey = {};
 };
 
 /// @brief Buffer-kind payload of a resource entry.
@@ -214,6 +108,149 @@ export struct RGResourceEntry {
     // Registration-time ordering bookkeeping (last-writer chain).
     Uint32              LastWriter        = kRGInvalidIndex; ///< pass index of the latest writer
     std::vector<Uint32> ReadersSinceWrite = {};              ///< readers of the latest written state
+};
+
+/// @brief A pass's texture view with usage, access, and optional stage specified by its type.
+///
+/// The wiring site supplies the resource identity and can select a mip range. Registration associates the
+/// view with its resource table, which it reads during pass compilation to produce the RHI view.
+export template <RHITextureUsage U, RHIAccess A, RHISyncStage S = RHISyncStage::None>
+struct RGTextureView {
+    static constexpr RHITextureUsage Usage  = U;
+    static constexpr RHIAccess       Access = A;
+    static constexpr RHISyncStage    Stage  = S;
+
+    RGTexture           Texture = {};
+    RHISubresourceRange Range   = {};
+
+    RGTextureView() = default;
+    RGTextureView(RGTexture In) : Texture(In) {}
+
+    /// @brief Associate the view with the builder's resource table at registration.
+    auto BindResourceTable(const std::vector<RGResourceEntry>& Resources) -> void {
+        m_Resources = &Resources;
+    }
+
+    /// @brief Read the realized reference and return an owning RHI view during pass compilation.
+    [[nodiscard]] auto ResolvedView() const -> RHITextureView {
+        RHITextureView Result{.Access = Access, .Usage = Usage, .Range = Range};
+        if (m_Resources && Texture.Index < m_Resources->size())
+            if (const auto* Prop = std::get_if<RGTextureProp>(&(*m_Resources)[Texture.Index].Prop))
+                Result.Texture = Prop->Resolved;
+        return Result;
+    }
+
+  private:
+    const std::vector<RGResourceEntry>* m_Resources = nullptr;
+};
+
+/// @brief A pass's buffer view with usage, access, and optional stage specified by its type.
+///
+/// Registration associates the view with its resource table for lookup during pass compilation.
+export template <RHIBufferUsage U, RHIAccess A, RHISyncStage S = RHISyncStage::None>
+struct RGBufferView {
+    static constexpr RHIBufferUsage Usage  = U;
+    static constexpr RHIAccess      Access = A;
+    static constexpr RHISyncStage   Stage  = S;
+
+    RGBuffer Buffer = {};
+
+    RGBufferView() = default;
+    RGBufferView(RGBuffer In) : Buffer(In) {}
+
+    /// @brief Associate the view with the builder's resource table at registration.
+    auto BindResourceTable(const std::vector<RGResourceEntry>& Resources) -> void {
+        m_Resources = &Resources;
+    }
+
+    /// @brief Read the realized reference and return an owning RHI view during pass compilation.
+    [[nodiscard]] auto ResolvedView() const -> RHIBufferView {
+        RHIBufferView Result{.Access = Access, .Usage = Usage};
+        if (m_Resources && Buffer.Index < m_Resources->size())
+            if (const auto* Prop = std::get_if<RGBufferProp>(&(*m_Resources)[Buffer.Index].Prop))
+                Result.Buffer = Prop->Resolved;
+        return Result;
+    }
+
+  private:
+    const std::vector<RGResourceEntry>* m_Resources = nullptr;
+};
+
+/// @brief Buffer access declared by one registered view.
+export struct RGBufferViewDeclaration {
+    RGBuffer       Buffer = {};
+    RHIBufferUsage Usage  = RHIBufferUsage::Unknown;
+    RHIAccess      Access = RHIAccess::None;
+    RHISyncStage   Stage  = RHISyncStage::None;
+};
+
+/// @brief Texture access and subresource range declared by one registered view.
+export struct RGTextureViewDeclaration {
+    RGTexture           Texture = {};
+    RHITextureUsage     Usage   = RHITextureUsage::None;
+    RHIAccess           Access  = RHIAccess::None;
+    RHISyncStage        Stage   = RHISyncStage::None;
+    RHISubresourceRange Range   = {};
+};
+
+/// @brief Shader compilation and creation state for a graphics pipeline.
+export struct GraphicsPipelineRequest {
+    GraphicsCompileDesc      Shader = {};
+    RHIGraphicsPipelineState State  = {};
+
+    [[nodiscard]] auto operator==(const GraphicsPipelineRequest&) const -> bool = default;
+};
+
+/// @brief Shader compilation and creation state for a compute pipeline.
+export struct ComputePipelineRequest {
+    ComputeCompileDesc      Shader = {};
+    RHIComputePipelineState State  = {};
+
+    [[nodiscard]] auto operator==(const ComputePipelineRequest&) const -> bool = default;
+};
+
+/// @brief Shader compilation and creation state for a ray-tracing pipeline.
+export struct RayTracingPipelineRequest {
+    RayTracingCompileDesc      Shader = {};
+    RHIRayTracingPipelineState State  = {};
+
+    [[nodiscard]] auto operator==(const RayTracingPipelineRequest&) const -> bool = default;
+};
+
+/// @brief Describes the pipeline to build and identifies it in the cache. Transfer passes use monostate.
+export using RGPipelineRequest =
+    std::variant<std::monostate, GraphicsPipelineRequest, ComputePipelineRequest, RayTracingPipelineRequest>;
+
+/// @brief Holds the typed pipeline reference through asynchronous construction and pass compilation.
+export using RGPipelineRef = std::
+    variant<std::monostate, RHIRef<RHIGraphicsPipeline>, RHIRef<RHIComputePipeline>, RHIRef<RHIRayTracingPipeline>>;
+
+/// @brief Pass declarations and recording callback used during graph compilation.
+export struct RGPassNode {
+    String Name = {};
+
+    // Pass-type static markers, read from TPass at AddPass.
+    bool NeverPrune = false; ///< TPass::NeverPrune — pruning must never drop this pass
+
+    /// @brief Owns the Parameter and records the compiled pass.
+    ///
+    /// The current Clang/libc++ toolchain uses std::function with a copyable Parameter capture. Switch to
+    /// std::move_only_function for exclusive capture ownership when libc++ provides it.
+    std::function<std::expected<RHIPassPayload, ErrorMessage>(RGPipelineRef)> CompilePayload = {};
+
+    /// @brief Buffer view declarations collected from the Parameter at registration.
+    std::vector<RGBufferViewDeclaration>  Buffers  = {};
+    /// @brief Texture view declarations collected from the Parameter at registration.
+    std::vector<RGTextureViewDeclaration> Textures = {};
+
+    /// @brief Synchronization stage used by views that inherit the Pass category's default.
+    RHISyncStage DefaultStage = RHISyncStage::None;
+
+    /// @brief Pass indices that must execute before this one (last-writer chain).
+    std::vector<Uint32> Dependencies = {};
+
+    /// @brief Pipeline request selected for this pass instance. Empty for Transfer passes.
+    RGPipelineRequest PipelineRequest = {};
 };
 
 } // namespace SoulEngine

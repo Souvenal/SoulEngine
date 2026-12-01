@@ -3,7 +3,6 @@ module;
 export module RenderGraph.Runtime;
 
 import Core;
-import RenderGraph.PipelineRegistry;
 import RenderGraph.TexturePool;
 
 namespace SoulEngine {

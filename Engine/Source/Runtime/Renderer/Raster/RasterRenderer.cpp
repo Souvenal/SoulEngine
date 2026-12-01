@@ -55,18 +55,6 @@ RasterRenderer::~RasterRenderer() {
 }
 
 [[nodiscard]] auto RasterRenderer::OnAttach() -> std::expected<void, ErrorMessage> {
-    // Typed registration: descriptors live on each graph pass type via BuildPipelineRequest(); registry
-    // keys are entt::type_hash<TPass>. The deferred lighting pass has two runtime forms (direct-present
-    // and outline color-write); only the form present in a frame's graph is Ensured by that frame's
-    // Compile().
-    auto& Registry = PipelineRegistry::Get();
-    Registry.Register<CullingPass>();
-    Registry.Register<SelectionFilterPass>();
-    Registry.Register<GeometryPass>();
-    Registry.Register<DeferredLightingPass>();
-    Registry.Register<SelectionMaskPass>();
-    Registry.Register<SelectionOutlinePass>();
-
     auto SamplerLinear = RHIRenderDevice::Get().CreateSampler("Renderer/Raster/Sampler/Linear",
                                                               {.Profile = RHISamplerProfile::LinearRepeat});
     if (!SamplerLinear)
@@ -93,6 +81,10 @@ auto RasterRenderer::OnDetach() -> void {
     if (Scene.Views.empty() && Editor.Views.empty())
         return Result;
 
+    const auto BackBuffer = RHIRenderDevice::Get().GetBackBuffer();
+    if (!BackBuffer)
+        return std::unexpected(ErrorMessage("Raster rendering requires a backbuffer"));
+
     const auto Instances      = FilterInstances(Scene.Instances);
     auto       TextureIndices = ResolveBindlessTextureIndices(Scene.Textures);
     if (!TextureIndices)
@@ -102,7 +94,8 @@ auto RasterRenderer::OnDetach() -> void {
 
     Uint32 ViewIndex = 0;
     for (const auto& View : Scene.Views) {
-        if (auto R = RenderView(Result.CmdList,
+        if (auto R = RenderView(Result.PassGraphs,
+                                BackBuffer,
                                 Format("View/Scene{}", ViewIndex++),
                                 DrawData,
                                 IndirectCommands,
@@ -115,7 +108,8 @@ auto RasterRenderer::OnDetach() -> void {
     }
     for (const auto& EditorView : Editor.Views) {
         const auto View = EditorView.ToCameraViewRecord();
-        if (auto R = RenderView(Result.CmdList,
+        if (auto R = RenderView(Result.PassGraphs,
+                                BackBuffer,
                                 Format("View/Editor{}", ViewIndex++),
                                 DrawData,
                                 IndirectCommands,
@@ -155,7 +149,8 @@ auto RasterRenderer::OnDetach() -> void {
     return Result;
 }
 
-[[nodiscard]] auto RasterRenderer::RenderView(RenderPassList&                        CmdList,
+[[nodiscard]] auto RasterRenderer::RenderView(std::vector<RHIPassGraph>&             PassGraphs,
+                                              const RHIRef<RHITexture>&              BackBuffer,
                                               StringView                             ViewName,
                                               const SceneGpuData&                    DrawData,
                                               std::span<const RasterIndirectCommand> IndirectCommands,
@@ -403,14 +398,17 @@ auto RasterRenderer::OnDetach() -> void {
     }
 
     // Present is explicit: blit the view's final SceneColor into the swapchain. Reading SceneColor orders
-    // the blit after lighting (and after the outline RMW when enabled) via the last-writer chain;
-    // NeverPrune keeps it alive without consumers.
+    // the blit after lighting and any selection outline. Writing the imported target anchors the view.
     ViewGraph.AddPass<BlitToSwapchainPass>({
-        .Source    = SceneColor,
-        .DstX      = View.Viewport.X,
-        .DstY      = View.Viewport.Y,
-        .DstWidth  = View.GetWidth(),
-        .DstHeight = View.GetHeight(),
+        .Source = SceneColor,
+        .Target = ViewGraph.Import(BackBuffer),
+        .Destination =
+            {
+                .MinX = View.Viewport.X,
+                .MinY = View.Viewport.Y,
+                .MaxX = static_cast<Uint64>(View.Viewport.X) + View.GetWidth(),
+                .MaxY = static_cast<Uint64>(View.Viewport.Y) + View.GetHeight(),
+            },
     });
 
     // Compile/splice anchor: the per-view graph orders, prunes, realizes, and constructs the
@@ -418,9 +416,7 @@ auto RasterRenderer::OnDetach() -> void {
     auto ViewGraphPasses = ViewGraph.Compile();
     if (!ViewGraphPasses)
         return std::unexpected(ViewGraphPasses.error().Append("Raster view render-graph compile failed"));
-    CmdList.Entries.insert(CmdList.Entries.end(),
-                           std::make_move_iterator(ViewGraphPasses->Entries.begin()),
-                           std::make_move_iterator(ViewGraphPasses->Entries.end()));
+    PassGraphs.push_back(std::move(*ViewGraphPasses));
     return {};
 }
 

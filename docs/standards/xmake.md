@@ -15,7 +15,7 @@ Because `includes()` shares one global namespace with xmake's own APIs, every de
 One `soul_module(name, {...})` call declares a C++ module as up to two targets:
 
 - **Interface target** `name`: `moduleonly`, compiles the `*.cppm` interface units, carries the BMI for consumers.
-- **Implementation target** `name.Impl`: `static`, compiles the `*.cpp` implementation units. Created only when the `impl` sub-table is present; interface-only modules (Shader, EditorTypes) omit it.
+- **Implementation target** `name.Impl`: `static`, compiles the `*.cpp` implementation units. Created only when the `impl` sub-table is present; interface-only modules such as EditorTypes omit it.
 
 ```lua
 soul_module("RHIVulkan", {
@@ -56,7 +56,7 @@ Tests are a `tests` sub-table on the same `soul_module` call; a module with a `T
 
 Supported keys: `deps`/`additional_deps`, `packages`/`additional_packages`, `exclude_tests` (basename patterns), `rpath_packages`.
 
-Registration is deferred: the `tests` sub-table is queued during the module's script and targets materialize after all `includes()` (via `soul_finalize_tests()`), because a module's tests may link modules declared later (RHI tests link RHIVulkan.Impl).
+Tests follow the module dependency direction. Place backend-specific cases under the backend module's `Tests/` directory. Registration is deferred until after all `includes()` (via `soul_finalize_tests()`) so test dependencies can resolve regardless of module declaration order.
 
 ## Final binary
 

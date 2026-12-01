@@ -6,117 +6,210 @@ module RHIVulkan.Descriptor;
 
 import Core;
 import RHI;
-import Shader;
 import vulkan;
 import std;
 import TaskGraph;
 
 import RHIVulkan.Capability;
+import RHIVulkan.Context;
 import RHIVulkan.Debug;
 import RHIVulkan.AccelerationStructure;
 import RHIVulkan.Buffer;
 import RHIVulkan.Sampler;
+import RHIVulkan.Semaphore;
+import RHIVulkan.Swapchain;
 import RHIVulkan.Texture;
 
 namespace SoulEngine {
 
-auto GetBindlessDescriptorCount() -> Uint32 {
+/// @brief Binding used for both the global bindless layout and its descriptor writes.
+constexpr vk::DescriptorSetLayoutBinding BindlessTextureLayoutBinding{
+    .binding        = BindlessTextureBinding,
+    .descriptorType = vk::DescriptorType::eSampledImage,
+    .stageFlags     = vk::ShaderStageFlagBits::eAll,
+};
+
+/// @brief Returns the bindless sampled-image capacity within the device and engine limits.
+[[nodiscard]] auto GetBindlessDescriptorCount() -> Uint32 {
+    // Cap the engine budget by both the per-stage and per-set sampled-image limits.
     const auto& Limits = VulkanCapability::Get().GetProperties<vk::PhysicalDeviceVulkan12Properties>();
     return (std::min)(Uint32{4096},
                       (std::min)(Limits.maxPerStageDescriptorUpdateAfterBindSampledImages,
                                  Limits.maxDescriptorSetUpdateAfterBindSampledImages));
 }
 
-auto DescriptorSetCacheKeyHash::operator()(const DescriptorSetCacheKey& Key) const -> std::size_t {
-    std::size_t Hash = std::hash<vk::DescriptorSetLayout>{}(Key.Layout);
-    for (const auto ResourceId : Key.ResourceIds)
-        Hash ^= std::hash<Uint64>{}(ResourceId) + 0x9e3779b9U + (Hash << 6U) + (Hash >> 2U);
-    return Hash;
+auto VulkanDescriptorWriteBatch::BufferWrite::operator==(const BufferWrite& Other) const -> bool {
+    return std::tie(BackingId, Info.offset, Info.range) ==
+           std::tie(Other.BackingId, Other.Info.offset, Other.Info.range);
 }
 
-auto ToVkDescriptorType(ShaderResourceType Type, ShaderBindingAccess Access) -> vk::DescriptorType {
-    switch (Type) {
-    case ShaderResourceType::ConstantBuffer:
-        return vk::DescriptorType::eUniformBufferDynamic;
-    case ShaderResourceType::StorageBuffer:
-        // Descriptor-bound storage buffers are always transient belt slices; persistent buffers use vertex
-        // input or device addresses instead.
-        return vk::DescriptorType::eStorageBufferDynamic;
-    case ShaderResourceType::Texture:
-        // The image descriptor kind follows the binding's shader-declared access: read-only bindings take
-        // sampled images, writable bindings storage images.
-        return Access == ShaderBindingAccess::ReadWrite ? vk::DescriptorType::eStorageImage
-                                                        : vk::DescriptorType::eSampledImage;
-    case ShaderResourceType::Sampler:
-        return vk::DescriptorType::eSampler;
-    case ShaderResourceType::AccelerationStructure:
-        return vk::DescriptorType::eAccelerationStructureKHR;
-    default:
+auto VulkanDescriptorWriteBatch::TextureWrite::operator==(const TextureWrite& Other) const -> bool {
+    return std::tie(TextureId, BackBufferViewId, BaseMipLevel, MipLevelCount, Info.imageLayout) ==
+           std::tie(Other.TextureId,
+                    Other.BackBufferViewId,
+                    Other.BaseMipLevel,
+                    Other.MipLevelCount,
+                    Other.Info.imageLayout);
+}
+
+auto VulkanDescriptorWriteBatch::SamplerWrite::operator==(const SamplerWrite& Other) const -> bool {
+    return SamplerId == Other.SamplerId;
+}
+
+auto VulkanDescriptorWriteBatch::TlasWrite::operator==(const TlasWrite& Other) const -> bool {
+    return TlasId == Other.TlasId;
+}
+
+template <typename T>
+auto VulkanDescriptorWriteBatch::InsertWrite(std::vector<Write<T>>& Writes, Write<T> Record) -> void {
+    const auto Position = std::ranges::lower_bound(Writes, Record.Slot(), {}, &Write<T>::Slot);
+    Writes.insert(Position, std::move(Record));
+}
+
+auto VulkanDescriptorWriteBatch::HasWrite(Uint32 BindingIndex) const -> bool {
+    const auto ContainsBinding = [BindingIndex]<typename T>(const std::vector<Write<T>>& Writes) {
+        return std::ranges::binary_search(Writes, BindingIndex, {}, &Write<T>::BindingIndex);
+    };
+    return ContainsBinding(m_BufferWrites) || ContainsBinding(m_TextureWrites) || ContainsBinding(m_SamplerWrites) ||
+           ContainsBinding(m_TlasWrites);
+}
+
+auto VulkanDescriptorWriteBatch::ApplyTo(const vk::raii::Device&                         Device,
+                                         vk::DescriptorSet                               Set,
+                                         std::span<const vk::DescriptorSetLayoutBinding> LayoutBindings) const
+    -> std::expected<void, ErrorMessage> {
+    const auto Count = m_BufferWrites.size() + m_TextureWrites.size() + m_SamplerWrites.size() + m_TlasWrites.size();
+    if (Count == 0)
         return {};
-    }
+
+    // Buffer and image payloads already live in the batch. Reserve stable pNext storage for TLAS writes.
+    using TlasWriteChain = vk::StructureChain<vk::WriteDescriptorSet, vk::WriteDescriptorSetAccelerationStructureKHR>;
+    std::vector<TlasWriteChain> TlasWrites;
+    TlasWrites.reserve(m_TlasWrites.size());
+    std::vector<vk::WriteDescriptorSet> Writes;
+    Writes.reserve(Count);
+
+    const auto AppendWrites =
+        [&]<typename T>(const std::vector<Write<T>>& Records) -> std::expected<void, ErrorMessage> {
+        for (const auto& Record : Records) {
+            // The destination layout determines the type for every array element of a binding.
+            const auto Binding =
+                std::ranges::find(LayoutBindings, Record.BindingIndex, &vk::DescriptorSetLayoutBinding::binding);
+            if (Binding == LayoutBindings.end())
+                return std::unexpected(
+                    ErrorMessage(Format("Descriptor binding {} is missing from the set layout", Record.BindingIndex)));
+            vk::WriteDescriptorSet NativeWrite{
+                .dstSet          = Set,
+                .dstBinding      = Record.BindingIndex,
+                .dstArrayElement = Record.ArrayIndex,
+                .descriptorCount = 1,
+                .descriptorType  = Binding->descriptorType,
+            };
+
+            if constexpr (std::is_same_v<T, BufferWrite>) {
+                NativeWrite.pBufferInfo = &Record.Payload.Info;
+            } else if constexpr (std::is_same_v<T, TlasWrite>) {
+                // Build the chain once writes are in place so it can borrow the handle from its record.
+                const auto& Chain = TlasWrites.emplace_back(NativeWrite,
+                                                            vk::WriteDescriptorSetAccelerationStructureKHR{
+                                                                .accelerationStructureCount = 1,
+                                                                .pAccelerationStructures    = &Record.Payload.Handle,
+                                                            });
+                NativeWrite       = Chain.get<vk::WriteDescriptorSet>();
+            } else {
+                NativeWrite.pImageInfo = &Record.Payload.Info;
+            }
+            Writes.push_back(NativeWrite);
+        }
+        return {};
+    };
+
+    if (auto Result = AppendWrites(m_BufferWrites); !Result)
+        return Result;
+    if (auto Result = AppendWrites(m_TextureWrites); !Result)
+        return Result;
+    if (auto Result = AppendWrites(m_SamplerWrites); !Result)
+        return Result;
+    if (auto Result = AppendWrites(m_TlasWrites); !Result)
+        return Result;
+    Device.updateDescriptorSets(Writes, {});
+    return {};
 }
 
-auto VulkanDescriptorWriteBatch::Apply(const vk::raii::Device& Device) const -> void {
-    if (!Writes.empty())
-        Device.updateDescriptorSets(Writes, {});
-}
-
-auto VulkanDescriptorWriteBatch::AppendTextureWrite(vk::DescriptorSet     Set,
-                                                    Uint32                BindingIndex,
-                                                    Uint32                ArrayElement,
+auto VulkanDescriptorWriteBatch::AppendTextureWrite(Uint32                BindingIndex,
+                                                    Uint32                ArrayIndex,
                                                     const VulkanTexture&  Texture,
-                                                    const RHITextureView& View,
-                                                    vk::DescriptorType    Type) -> void {
-    const bool IsStorage = View.Usage == RHITextureUsage::Storage;
-    auto&      Info      = ImageInfos.emplace_back(vk::DescriptorImageInfo{
-        .sampler     = nullptr,
-        .imageView   = View.Range.MipLevelCount == kRHIRemainingSubresources
-                           ? Texture.GetVkImageView()
-                           : Texture.GetVkImageView(View.Range.BaseMipLevel),
-        .imageLayout = IsStorage ? vk::ImageLayout::eGeneral : vk::ImageLayout::eShaderReadOnlyOptimal,
-    });
-    Writes.push_back(vk::WriteDescriptorSet{.dstSet          = Set,
-                                            .dstBinding      = BindingIndex,
-                                            .dstArrayElement = ArrayElement,
-                                            .descriptorCount = 1,
-                                            .descriptorType  = Type,
-                                            .pImageInfo      = &Info});
+                                                    const RHITextureView& View) -> void {
+    // A remaining-mips request selects the whole view. An explicit count selects the base mip's view.
+    const bool IsWholeView = View.Range.MipLevelCount == kRHIRemainingSubresources;
+    const bool IsStorage   = View.Usage == RHITextureUsage::Storage;
+    const auto BackBuffer  = Texture.GetProp<BackBufferTextureProp>();
+    // Record the selected range and layout alongside the resource and back-buffer view identities.
+    InsertWrite(
+        m_TextureWrites,
+        Write<TextureWrite>{
+            .BindingIndex = BindingIndex,
+            .ArrayIndex   = ArrayIndex,
+            .Payload =
+                TextureWrite{
+                    .TextureId        = Texture.GetId(),
+                    .BackBufferViewId = BackBuffer ? BackBuffer->get().Swapchain.get().GetCurrentImageViewId() : 0,
+                    .BaseMipLevel     = IsWholeView ? 0U : View.Range.BaseMipLevel,
+                    .MipLevelCount    = IsWholeView ? kRHIRemainingSubresources : 1U,
+                    .Info =
+                        {
+                            .imageView = IsWholeView ? Texture.GetVkImageView()
+                                                     : Texture.GetVkImageView(View.Range.BaseMipLevel),
+                            .imageLayout =
+                                IsStorage ? vk::ImageLayout::eGeneral : vk::ImageLayout::eShaderReadOnlyOptimal,
+                        },
+                },
+        });
 }
 
-auto VulkanDescriptorWriteBatch::AppendBufferWrite(vk::DescriptorSet   Set,
-                                                   Uint32              BindingIndex,
+auto VulkanDescriptorWriteBatch::AppendBufferWrite(Uint32              BindingIndex,
+                                                   Uint32              ArrayIndex,
                                                    const VulkanBuffer& Buffer,
-                                                   vk::DescriptorType  Type) -> void {
-    auto& Info = BufferInfos.emplace_back(
-        vk::DescriptorBufferInfo{.buffer = Buffer.GetVkBuffer(), .offset = 0, .range = Buffer.GetSize()});
-    Writes.push_back(vk::WriteDescriptorSet{
-        .dstSet = Set, .dstBinding = BindingIndex, .descriptorCount = 1, .descriptorType = Type, .pBufferInfo = &Info});
+                                                   vk::DeviceSize      Offset) -> void {
+    // Compare the shared ring buffer identity and the offset and range stored in the descriptor.
+    InsertWrite(m_BufferWrites,
+                Write<BufferWrite>{
+                    .BindingIndex = BindingIndex,
+                    .ArrayIndex   = ArrayIndex,
+                    .Payload =
+                        BufferWrite{
+                            .BackingId = Buffer.GetProp<TransientBufferProp>()->get().Allocation.BufferId,
+                            .Info =
+                                {
+                                    .buffer = Buffer.GetVkBuffer(),
+                                    .offset = Offset,
+                                    .range  = Buffer.GetSize(),
+                                },
+                        },
+                });
 }
 
-auto VulkanDescriptorWriteBatch::AppendSamplerWrite(vk::DescriptorSet    Set,
-                                                    Uint32               BindingIndex,
+auto VulkanDescriptorWriteBatch::AppendSamplerWrite(Uint32               BindingIndex,
+                                                    Uint32               ArrayIndex,
                                                     const VulkanSampler& Sampler) -> void {
-    auto& Info = ImageInfos.emplace_back(vk::DescriptorImageInfo{.sampler = Sampler.GetVkSampler()});
-    Writes.push_back(vk::WriteDescriptorSet{.dstSet          = Set,
-                                            .dstBinding      = BindingIndex,
-                                            .descriptorCount = 1,
-                                            .descriptorType  = vk::DescriptorType::eSampler,
-                                            .pImageInfo      = &Info});
+    InsertWrite(m_SamplerWrites,
+                Write<SamplerWrite>{
+                    .BindingIndex = BindingIndex,
+                    .ArrayIndex   = ArrayIndex,
+                    .Payload = SamplerWrite{.SamplerId = Sampler.GetId(), .Info = {.sampler = Sampler.GetVkSampler()}},
+                });
 }
 
-auto VulkanDescriptorWriteBatch::AppendAccelerationStructureWrite(vk::DescriptorSet Set,
-                                                                  Uint32            BindingIndex,
+auto VulkanDescriptorWriteBatch::AppendAccelerationStructureWrite(Uint32 BindingIndex,
+                                                                  Uint32 ArrayIndex,
                                                                   const VulkanTopLevelAccelerationStructure& Tlas)
     -> void {
-    auto&                  AsHandle = AsHandles.emplace_back(Tlas.GetAccelerationStructure());
-    auto&                  AsInfo   = AsInfos.emplace_back(vk::WriteDescriptorSetAccelerationStructureKHR{
-        .accelerationStructureCount = 1, .pAccelerationStructures = &AsHandle});
-    vk::WriteDescriptorSet Write{.dstSet          = Set,
-                                 .dstBinding      = BindingIndex,
-                                 .descriptorCount = 1,
-                                 .descriptorType  = vk::DescriptorType::eAccelerationStructureKHR};
-    Write.pNext = &AsInfo;
-    Writes.push_back(Write);
+    InsertWrite(m_TlasWrites,
+                Write<TlasWrite>{
+                    .BindingIndex = BindingIndex,
+                    .ArrayIndex   = ArrayIndex,
+                    .Payload      = TlasWrite{.TlasId = Tlas.GetId(), .Handle = Tlas.GetAccelerationStructure()},
+                });
 }
 
 auto VulkanDescriptorManager::GetBindlessDescriptorSetLayout() const -> vk::DescriptorSetLayout {
@@ -124,51 +217,43 @@ auto VulkanDescriptorManager::GetBindlessDescriptorSetLayout() const -> vk::Desc
 }
 
 auto VulkanDescriptorManager::GetBindlessDescriptorSet() const -> vk::DescriptorSet {
-    return m_BindlessSets.empty() ? vk::DescriptorSet{} : *m_BindlessSets.front();
+    return *m_BindlessSet;
 }
 
-VulkanDescriptorManager::VulkanDescriptorManager(VulkanDescriptorManager&& Other) noexcept
-    : m_Device(std::exchange(Other.m_Device, nullptr)),
-      m_DebugUtils(std::exchange(Other.m_DebugUtils, nullptr)),
-      m_NextPersistentSet(std::exchange(Other.m_NextPersistentSet, 0)),
-      m_Pool(std::exchange(Other.m_Pool, nullptr)),
-      m_BindlessSetLayout(std::exchange(Other.m_BindlessSetLayout, nullptr)),
-      m_BindlessSets(std::exchange(Other.m_BindlessSets, {})),
-      m_BindlessTextureIndices(std::exchange(Other.m_BindlessTextureIndices, {})),
-      m_BindlessPendingIds(std::exchange(Other.m_BindlessPendingIds, {})),
-      m_BindlessTextures(std::exchange(Other.m_BindlessTextures, {})),
-      m_SetCache(std::exchange(Other.m_SetCache, {})) {}
+VulkanDescriptorManager::VulkanDescriptorManager(VulkanDescriptorManager&& Other) noexcept {
+    *this = std::move(Other);
+}
 
 auto VulkanDescriptorManager::operator=(VulkanDescriptorManager&& Other) noexcept -> VulkanDescriptorManager& {
     if (this == std::addressof(Other))
         return *this;
-    std::swap(m_Device, Other.m_Device);
-    std::swap(m_DebugUtils, Other.m_DebugUtils);
-    std::swap(m_NextPersistentSet, Other.m_NextPersistentSet);
+
+    // Exchange the descriptor state while each manager keeps its own mutex.
+    std::swap(m_Context, Other.m_Context);
     std::swap(m_Pool, Other.m_Pool);
     std::swap(m_BindlessSetLayout, Other.m_BindlessSetLayout);
-    std::swap(m_BindlessSets, Other.m_BindlessSets);
+    std::swap(m_BindlessSet, Other.m_BindlessSet);
+    std::swap(m_NextBindlessTexture, Other.m_NextBindlessTexture);
     std::swap(m_BindlessTextureIndices, Other.m_BindlessTextureIndices);
     std::swap(m_BindlessPendingIds, Other.m_BindlessPendingIds);
     std::swap(m_BindlessTextures, Other.m_BindlessTextures);
-    std::swap(m_SetCache, Other.m_SetCache);
+    std::swap(m_SetPool, Other.m_SetPool);
     return *this;
 }
 
-auto VulkanDescriptorManager::Create(vk::raii::Device& Device, VulkanDebugUtils& DebugUtils)
-    // Verify descriptor indexing features are supported
+auto VulkanDescriptorManager::Create(const VulkanResourceContext& Context)
     -> std::expected<VulkanDescriptorManager, ErrorMessage> {
+    // Verify descriptor indexing features are supported
     const auto& V12 = VulkanCapability::Get().GetFeatures<vk::PhysicalDeviceVulkan12Features>();
     if (!V12.descriptorIndexing || !V12.descriptorBindingPartiallyBound || !V12.runtimeDescriptorArray ||
-        !V12.descriptorBindingSampledImageUpdateAfterBind || !V12.descriptorBindingVariableDescriptorCount)
+        !V12.descriptorBindingSampledImageUpdateAfterBind)
         return std::unexpected(ErrorMessage(
             "VulkanDescriptorManager: required Vulkan 1.2 descriptor indexing features not supported by device"));
 
-    VulkanDescriptorManager Mgr;
-    Mgr.m_Device     = &Device;
-    Mgr.m_DebugUtils = &DebugUtils;
+    auto& Device     = Context.GetDevice();
+    auto& DebugUtils = Context.GetDebugUtils();
 
-    // Descriptor pool
+    // Reserve pool capacity for ordinary pass sets, persistent sampled-image sets, and ImGui.
     constexpr Uint32 ScratchDescriptorCount          = 4096;
     constexpr Uint32 ImGuiDescriptorCount            = 4096;
     constexpr Uint32 SharedDescriptorCount           = ScratchDescriptorCount + ImGuiDescriptorCount;
@@ -182,7 +267,7 @@ auto VulkanDescriptorManager::Create(vk::raii::Device& Device, VulkanDebugUtils&
         vk::DescriptorPoolSize{vk::DescriptorType::eStorageImage, SharedDescriptorCount},
         vk::DescriptorPoolSize{vk::DescriptorType::eUniformTexelBuffer, ImGuiDescriptorCount},
         vk::DescriptorPoolSize{vk::DescriptorType::eStorageTexelBuffer, ImGuiDescriptorCount},
-        vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, ImGuiDescriptorCount},
+        vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, SharedDescriptorCount},
         vk::DescriptorPoolSize{vk::DescriptorType::eStorageBuffer, SharedDescriptorCount},
         vk::DescriptorPoolSize{vk::DescriptorType::eUniformBufferDynamic, SharedDescriptorCount},
         vk::DescriptorPoolSize{vk::DescriptorType::eStorageBufferDynamic, ImGuiDescriptorCount},
@@ -204,16 +289,11 @@ auto VulkanDescriptorManager::Create(vk::raii::Device& Device, VulkanDebugUtils&
     if (PoolRes.result != vk::Result::eSuccess)
         return std::unexpected(ErrorMessage("VulkanDescriptorManager: failed to create descriptor pool"));
     DebugUtils.SetObjectName(*PoolRes.value, "Internal/DescriptorPool/Global");
-    Mgr.m_Pool = std::move(PoolRes.value);
 
-    const Uint32                   DescriptorCount = GetBindlessDescriptorCount();
-    vk::DescriptorSetLayoutBinding BindlessBinding{
-        .binding            = BindlessTextureBinding,
-        .descriptorType     = vk::DescriptorType::eSampledImage,
-        .descriptorCount    = DescriptorCount,
-        .stageFlags         = vk::ShaderStageFlagBits::eAll,
-        .pImmutableSamplers = nullptr,
-    };
+    // Define the global sampled-image array and enable updates after binding.
+    // Its fixed capacity lets the device keep one shared set as textures occupy new slots.
+    auto BindlessBinding            = BindlessTextureLayoutBinding;
+    BindlessBinding.descriptorCount = GetBindlessDescriptorCount();
     auto BindlessFlags =
         vk::DescriptorBindingFlagBits::ePartiallyBound | vk::DescriptorBindingFlagBits::eUpdateAfterBind;
     if (V12.descriptorBindingUpdateUnusedWhilePending)
@@ -235,16 +315,16 @@ auto VulkanDescriptorManager::Create(vk::raii::Device& Device, VulkanDebugUtils&
         return std::unexpected(
             ErrorMessage("VulkanDescriptorManager: failed to create bindless descriptor set layout"));
     DebugUtils.SetObjectName(*BindlessLayout.value, "Internal/DescriptorSetLayout/Bindless");
-    Mgr.m_BindlessSetLayout = std::move(BindlessLayout.value);
-
-    auto BindlessSets = Mgr.AllocateDescriptorSets(
-        std::span<const vk::DescriptorSetLayout>{&*Mgr.m_BindlessSetLayout, 1}, std::nullopt);
-    if (!BindlessSets || BindlessSets->size() != 1)
-        return std::unexpected(BindlessSets ? ErrorMessage("VulkanDescriptorManager: invalid bindless set allocation")
-                                            : BindlessSets.error());
-    Mgr.m_BindlessSets = std::move(*BindlessSets);
-    DebugUtils.SetObjectName(*Mgr.m_BindlessSets.front(), "Internal/DescriptorSet/Bindless");
-    return Mgr;
+    // Keep the pool and layout in the factory result so failures release them before publishing the manager.
+    VulkanDescriptorManager Result;
+    Result.m_Context           = &Context;
+    Result.m_Pool              = std::move(PoolRes.value);
+    Result.m_BindlessSetLayout = std::move(BindlessLayout.value);
+    auto BindlessSet = Result.AllocateDescriptorSet(*Result.m_BindlessSetLayout, "Internal/DescriptorSet/Bindless");
+    if (!BindlessSet)
+        return std::unexpected(std::move(BindlessSet.error()));
+    Result.m_BindlessSet = std::move(*BindlessSet);
+    return Result;
 }
 
 auto VulkanDescriptorManager::GetDescriptorPool() const -> vk::DescriptorPool {
@@ -252,21 +332,23 @@ auto VulkanDescriptorManager::GetDescriptorPool() const -> vk::DescriptorPool {
 }
 
 auto VulkanDescriptorManager::Shutdown() -> void {
-    m_SetCache.clear();
+    // Release descriptor allocations before the pool, while the resource context still owns the device.
+    m_SetPool.clear();
     m_BindlessTextureIndices.clear();
     m_BindlessPendingIds.clear();
     m_BindlessTextures.clear();
-    m_BindlessSets.clear();
-    m_BindlessSetLayout = nullptr;
-    m_Pool              = nullptr;
-    m_Device            = nullptr;
-    m_DebugUtils        = nullptr;
+    m_BindlessSet         = nullptr;
+    m_BindlessSetLayout   = nullptr;
+    m_Pool                = nullptr;
+    m_Context             = nullptr;
+    m_NextBindlessTexture = 1;
 }
 
 auto VulkanDescriptorManager::RegisterBindlessTextures(std::span<const RHIRef<RHITexture>> Textures)
     -> std::expected<void, ErrorMessage> {
     if (Textures.empty())
         return {};
+    // Keep the texture refs alive after the caller's span expires.
     std::vector<RHIRef<RHITexture>> Snapshot{Textures.begin(), Textures.end()};
     auto                            EnqueueResult =
         TaskGraph::Get().EnqueueFrameTask(ThreadQueue::RHI, [this, Textures = std::move(Snapshot)]() mutable {
@@ -291,6 +373,8 @@ auto VulkanDescriptorManager::RegisterBindlessTexturesOnRhiThread(std::span<cons
     -> void {
     VulkanDescriptorWriteBatch             Batch     = {};
     std::vector<std::pair<Uint64, Uint32>> Published = {};
+
+    // Reserve one index per eligible texture and build the writes while holding the index lock.
     {
         std::scoped_lock Lock(m_BindlessMutex);
         for (const auto& Texture : Textures) {
@@ -307,18 +391,21 @@ auto VulkanDescriptorManager::RegisterBindlessTexturesOnRhiThread(std::span<cons
             const Uint32 Index = m_NextBindlessTexture++;
             m_BindlessPendingIds.insert(Id);
             RHITextureView View{.Texture = Texture, .Usage = RHITextureUsage::Sampled};
-            Batch.AppendTextureWrite(GetBindlessDescriptorSet(),
-                                     BindlessTextureBinding,
-                                     Index,
-                                     static_cast<const VulkanTexture&>(*Payload),
-                                     View,
-                                     vk::DescriptorType::eSampledImage);
+            Batch.AppendTextureWrite(BindlessTextureBinding, Index, static_cast<const VulkanTexture&>(*Payload), View);
             m_BindlessTextures.emplace(Id, Texture);
             Published.emplace_back(Id, Index);
         }
     }
-    if (!Batch.Writes.empty())
-        Batch.Apply(*m_Device);
+
+    // Apply the writes outside the lock so Render can keep looking up existing indices.
+    if (auto Updated = Batch.ApplyTo(
+            m_Context->GetDevice(), GetBindlessDescriptorSet(), std::span{&BindlessTextureLayoutBinding, 1});
+        !Updated) {
+        LogError("Bindless descriptor update failed: {}", Updated.error().ToString());
+        return;
+    }
+
+    // Make new indices visible only after their descriptors have been written.
     {
         std::scoped_lock Lock(m_BindlessMutex);
         for (const auto& [Id, Index] : Published) {
@@ -328,147 +415,74 @@ auto VulkanDescriptorManager::RegisterBindlessTexturesOnRhiThread(std::span<cons
     }
 }
 
-auto VulkanDescriptorManager::AllocateDescriptorSets(std::span<const vk::DescriptorSetLayout> Layouts,
-                                                     std::optional<Uint32>                    VariableCount)
-    -> std::expected<std::vector<vk::raii::DescriptorSet>, ErrorMessage> {
-    if (Layouts.empty())
-        return std::unexpected(ErrorMessage("VulkanDescriptorManager: descriptor set layout list is empty"));
-
-    // Pool allocation requires external synchronization; binding sets may be created on the render thread
-    // (per-view sets) while the RHI thread allocates for pipeline binding sets.
-    std::scoped_lock              Lock(m_PoolMutex);
+auto VulkanDescriptorManager::AllocateDescriptorSet(vk::DescriptorSetLayout Layout, StringView Name)
+    -> std::expected<vk::raii::DescriptorSet, ErrorMessage> {
+    // Device initialization allocates the bindless set. The RHI thread allocates and frees sets at runtime.
+    // All instances of a layout have the same capacity, so one pool bucket serves every write batch.
     vk::DescriptorSetAllocateInfo AllocateInfo{
         .descriptorPool     = *m_Pool,
-        .descriptorSetCount = static_cast<Uint32>(Layouts.size()),
-        .pSetLayouts        = Layouts.data(),
+        .descriptorSetCount = 1,
+        .pSetLayouts        = &Layout,
     };
-    std::expected<std::vector<vk::raii::DescriptorSet>, ErrorMessage> Result =
-        std::unexpected(ErrorMessage("VulkanDescriptorManager: failed to allocate descriptor sets"));
+    auto Result = m_Context->GetDevice().allocateDescriptorSets(AllocateInfo);
+    if (Result.result != vk::Result::eSuccess || Result.value.size() != 1)
+        return std::unexpected(ErrorMessage(Format("Failed to allocate descriptor set '{}'", Name)));
 
-    if (VariableCount) {
-        const Uint32                                         Counts[] = {*VariableCount};
-        vk::DescriptorSetVariableDescriptorCountAllocateInfo VariableCountsInfo{
-            .descriptorSetCount = 1,
-            .pDescriptorCounts  = Counts,
-        };
-        vk::StructureChain<vk::DescriptorSetAllocateInfo, vk::DescriptorSetVariableDescriptorCountAllocateInfo> Chain{
-            AllocateInfo, VariableCountsInfo};
-        auto Res = m_Device->allocateDescriptorSets(Chain.get<vk::DescriptorSetAllocateInfo>());
-        if (Res.result == vk::Result::eSuccess && Res.value.size() == Layouts.size())
-            Result = std::move(Res.value);
-    } else {
-        auto Res = m_Device->allocateDescriptorSets(AllocateInfo);
-        if (Res.result == vk::Result::eSuccess && Res.value.size() == Layouts.size())
-            Result = std::move(Res.value);
-    }
-    if (!Result)
-        return Result;
-
-    std::vector<vk::raii::DescriptorSet> Sets;
-    Sets.reserve(Result->size());
-    for (auto& Set : *Result) {
-        if (m_DebugUtils)
-            m_DebugUtils->SetObjectName(*Set, Format("Internal/DescriptorSet/Persistent/Set{}", m_NextPersistentSet++));
-        Sets.push_back(std::move(Set));
-    }
-    return Sets;
+    auto& Set = Result.value.front();
+    m_Context->GetDebugUtils().SetObjectName(*Set, Name);
+    return std::move(Set);
 }
 
-auto VulkanDescriptorManager::AcquireDescriptorSet(const DescriptorSetCacheKey&               Key,
-                                                   std::span<const RHIShaderBindingSet::Slot> Bindings)
-    -> vk::DescriptorSet {
-    // Step 1: Check cache for existing set. Refresh LRU and return if found
-    if (const auto It = m_SetCache.find(Key); It != m_SetCache.end()) {
-        It->second.LruAge = 0;
-        return *It->second.Set;
+auto VulkanDescriptorManager::AcquireDescriptorSet(const VulkanDescriptorSetLayout& Layout,
+                                                   VulkanDescriptorWriteBatch&      Batch)
+    -> std::expected<vk::DescriptorSet, ErrorMessage> {
+    // A single device query lets all candidates in the bucket use the same completion value.
+    auto&        Timeline       = m_Context->GetTimeline();
+    const Uint64 CompletedValue = Timeline.GetDeviceValue();
+    auto&        Bucket         = m_SetPool[Layout.Id];
+    PoolEntry*   Available      = nullptr;
+    // Keep the first idle set as a fallback while looking for an exact content match.
+    for (auto& Entry : Bucket.Entries) {
+        if (Entry.LastUseTimelineValue > CompletedValue)
+            continue;
+        if (Batch == Entry.LastWrites) {
+            Entry.LastUseTimelineValue = Timeline.IncreaseHostValue();
+            Entry.IdleTicks            = 0;
+            return *Entry.Set;
+        }
+        if (!Available)
+            Available = &Entry;
     }
 
-    // Step 2: Cache miss, so allocate a new descriptor set and write all bindings. Unbounded array layouts
-    // allocate with a variable descriptor count equal to the highest bound element index + 1 (partially bound
-    // covers the rest).
-    std::optional<Uint32> VariableCount = std::nullopt;
-    for (const auto& Binding : Bindings) {
-        if (!Binding.IsVariableCountArray)
-            continue;
-        Uint32 Count = 1;
-        for (const auto& Element : Binding.ArrayElements)
-            Count = (std::max)(Count, Element.ArrayIndex + 1);
-        VariableCount = Count;
-        break;
-    }
-    const auto Layout    = Key.Layout;
-    auto       Allocated = AllocateDescriptorSets(std::span{&Layout, 1}, VariableCount);
-    if (!Allocated) {
-        LogError("{}", Allocated.error().ToString());
-        return nullptr;
+    // With no exact match, update a compatible idle set or allocate a new one.
+    if (!Available) {
+        const auto Name      = Format("{}/Instance{}", Layout.DebugNamePrefix, Bucket.AllocateInstanceIndex());
+        auto       Allocated = AllocateDescriptorSet(*Layout.Handle, Name);
+        if (!Allocated)
+            return std::unexpected(Allocated.error());
+        Available = &Bucket.Entries.emplace_back(PoolEntry{.Set = std::move(*Allocated)});
     }
 
-    // Step 3: Write the new descriptor sets. The batch owns every payload its writes point at until
-    // updateDescriptorSets consumes them.
-    auto                       Set    = std::move((*Allocated)[0]);
-    const auto                 Handle = *Set;
-    VulkanDescriptorWriteBatch Batch;
-    Batch.Writes.reserve(Bindings.size());
-    for (Uint32 Index = 0; Index < Bindings.size(); ++Index) {
-        const auto& Binding = Bindings[Index];
-        const auto  Type    = ToVkDescriptorType(Binding.Info.Type, Binding.Info.Access);
-        // Array slots write one descriptor per bound element.
-        if (!Binding.ArrayElements.empty()) {
-            for (const auto& Element : Binding.ArrayElements) {
-                switch (Binding.Info.Type) {
-                case ShaderResourceType::Texture:
-                    if (const auto* Texture = static_cast<const VulkanTexture*>(Element.View.Texture.TryGet()))
-                        Batch.AppendTextureWrite(
-                            Handle, Binding.Info.BindingIndex, Element.ArrayIndex, *Texture, Element.View, Type);
-                    break;
-                default:
-                    // Arrays of buffers/samplers are not used yet; extend here.
-                    break;
-                }
-            }
-            continue;
-        }
-        switch (Binding.Info.Type) {
-        case ShaderResourceType::ConstantBuffer:
-        case ShaderResourceType::StorageBuffer:
-            if (const auto* View = std::get_if<RHIBufferView>(&Binding.Bound))
-                if (const auto* Buffer = static_cast<const VulkanBuffer*>(View->Buffer.TryGet()))
-                    Batch.AppendBufferWrite(Handle, Binding.Info.BindingIndex, *Buffer, Type);
-            break;
-        case ShaderResourceType::Texture:
-            if (const auto* View = std::get_if<RHITextureView>(&Binding.Bound))
-                if (const auto* Texture = static_cast<const VulkanTexture*>(View->Texture.TryGet()))
-                    Batch.AppendTextureWrite(Handle, Binding.Info.BindingIndex, 0, *Texture, *View, Type);
-            break;
-        case ShaderResourceType::Sampler:
-            if (const auto* View = std::get_if<RHISamplerView>(&Binding.Bound))
-                if (const auto* Sampler = static_cast<const VulkanSampler*>(View->Sampler.TryGet()))
-                    Batch.AppendSamplerWrite(Handle, Binding.Info.BindingIndex, *Sampler);
-            break;
-        case ShaderResourceType::AccelerationStructure:
-            if (const auto* View = std::get_if<RHITlasView>(&Binding.Bound))
-                if (const auto* Tlas = static_cast<const VulkanTopLevelAccelerationStructure*>(View->Tlas.TryGet()))
-                    Batch.AppendAccelerationStructureWrite(Handle, Binding.Info.BindingIndex, *Tlas);
-            break;
-        case ShaderResourceType::Unknown:
-            break;
-        }
-    }
-    if (!Batch.Writes.empty())
-        Batch.Apply(*m_Device);
-    m_SetCache.emplace(Key,
-                       CacheEntry{
-                           .Set    = std::move(Set),
-                           .LruAge = 0,
-                       });
-    return Handle;
+    // Update the requested slots. Shader accesses to partially bound arrays use the slots in this batch.
+    if (auto Updated = Batch.ApplyTo(m_Context->GetDevice(), *Available->Set, Layout.NativeBindings); !Updated)
+        return std::unexpected(std::move(Updated.error()));
+    Available->LastWrites           = std::move(Batch);
+    Available->LastUseTimelineValue = Timeline.IncreaseHostValue();
+    Available->IdleTicks            = 0;
+    return *Available->Set;
 }
 
 auto VulkanDescriptorManager::Tick() -> void {
-    for (auto It = m_SetCache.begin(); It != m_SetCache.end();) {
-        ++It->second.LruAge;
-        if (It->second.LruAge >= s_CacheLifetimeTicks)
-            It = m_SetCache.erase(It);
+    const Uint64 CompletedValue = m_Context->GetTimeline().GetDeviceValue();
+    // Count idle ticks only after the submission that used the set has completed.
+    for (auto It = m_SetPool.begin(); It != m_SetPool.end();) {
+        auto& Entries = It->second.Entries;
+        std::erase_if(Entries, [CompletedValue](PoolEntry& Entry) -> bool {
+            return Entry.LastUseTimelineValue <= CompletedValue && ++Entry.IdleTicks >= s_IdleLifetimeTicks;
+        });
+        // An empty bucket releases its numbering along with its last completed set.
+        if (Entries.empty())
+            It = m_SetPool.erase(It);
         else
             ++It;
     }

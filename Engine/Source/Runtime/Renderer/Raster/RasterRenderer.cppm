@@ -43,7 +43,9 @@ export class RasterRenderer final : public IRenderer {
     /// encounter, then keep only GPU-ready instances for this frame's tables.
     [[nodiscard]] auto FilterInstances(std::span<const InstanceRecord> SourceInstances) -> std::vector<InstanceRecord>;
 
-    [[nodiscard]] auto RenderView(RenderPassList&                        CmdList,
+    /// @brief Builds one view graph with the frame's shared presentation texture.
+    [[nodiscard]] auto RenderView(std::vector<RHIPassGraph>&             PassGraphs,
+                                  const RHIRef<RHITexture>&              BackBuffer,
                                   StringView                             ViewName,
                                   const SceneGpuData&                    DrawData,
                                   std::span<const RasterIndirectCommand> IndirectCommands,

@@ -9,15 +9,29 @@ export module RHIVulkan.Types;
 
 import vulkan;
 
+import Core;
 import RHI;
+import Shader;
 
 import RHIVulkan.Capability;
 
 namespace SoulEngine {
 
+/// @brief Engine-assigned identity for one Vulkan object instance.
+///
+/// A logical RHI object can select different native objects, and several RHI buffer slices can share one
+/// native buffer. Assign this ID at native creation to distinguish object lifetimes across handle reuse.
+export using VulkanObjectId = Uint64;
+
+export [[nodiscard]] auto AllocateVulkanObjectId() -> VulkanObjectId;
+
 // Conversion helpers
 
 export [[nodiscard]] auto ToVkFormat(RHIFormat Fmt) -> vk::Format;
+export [[nodiscard]] auto ToRHIFormat(vk::Format Format) -> RHIFormat;
+
+/// @brief Returns the canonical format for a reflected 32-bit scalar or vector, or eUndefined.
+export [[nodiscard]] auto ToVkVertexFormat(const ShaderValueType& ValueType) -> vk::Format;
 
 /// @brief Native buffer access mask from the two declaration axes: Usage picks the mechanism,
 /// Access picks the direction.

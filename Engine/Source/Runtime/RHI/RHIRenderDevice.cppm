@@ -10,10 +10,18 @@ import std;
 import RHI.Types;
 import RHI.Ref;
 import RHI.Pipeline;
-import RHI.Pass;
-import RHI.Command;
+import RHI.PassGraph;
 
 namespace SoulEngine {
+
+/// @brief Dear ImGui overlay data attached on Render and recorded on RHI before presentation.
+///
+/// The frame packet owns the snapshot. The Editor owns the texture queue and mutex.
+export struct RHIImGuiPresentationOverlay {
+    ImDrawDataSnapshot* Snapshot     = nullptr;
+    ImTextureQueue*     TextureQueue = nullptr;
+    std::mutex*         TextureMutex = nullptr;
+};
 
 /// @brief Per-frame RHI packet produced by a renderer, consumed by Execute().
 ///
@@ -21,9 +29,12 @@ namespace SoulEngine {
 /// Execute signature. Field types must be RHI module or RHI-hosted third-party types. FrameSlot retention
 /// keeps every referenced payload alive until GPU completion.
 export struct RenderResult {
-    RenderPassList           CmdList       = {};
+    /// @brief Pass graphs in frame execution order.
+    std::vector<RHIPassGraph>                  PassGraphs               = {};
     /// Editor ImGui draw data for this frame, consumed on the RHI thread.
-    UPtr<ImDrawDataSnapshot> ImGuiSnapshot = nullptr;
+    UPtr<ImDrawDataSnapshot>                   ImGuiSnapshot            = nullptr;
+    /// @brief Editor overlay drawn after the pass graphs and before presentation.
+    std::optional<RHIImGuiPresentationOverlay> ImGuiPresentationOverlay = std::nullopt;
 };
 
 export enum class RHIBackendType {
@@ -99,9 +110,6 @@ export class RHIRenderDevice {
     [[nodiscard]] virtual auto CreateSampler(StringView Name, const RHISamplerDesc& Desc)
         -> std::expected<RHIRef<RHISampler>, ErrorMessage>;
 
-    [[nodiscard]] virtual auto CreateShaderBindingSet(StringView Name, const RHIShaderBindingSetDesc& Desc)
-        -> std::expected<RHIRef<RHIShaderBindingSet>, ErrorMessage>;
-
     [[nodiscard]] virtual auto CreateGraphicsPipeline(StringView Name, const RHIGraphicsPipelineDesc& Desc)
         -> std::expected<RHIRef<RHIGraphicsPipeline>, ErrorMessage>;
 
@@ -134,6 +142,9 @@ export class RHIRenderDevice {
 
     /// @brief Frame-begin hook on the RHI thread. Called once per frame.
     [[nodiscard]] virtual auto Tick() -> std::expected<void, ErrorMessage>;
+    /// @brief Returns the stable importable color target whose native image is selected in BeginFrame().
+    [[nodiscard]] virtual auto GetBackBuffer() const -> RHIRef<RHITexture>;
+
     // RHI frame lifecycle and command execution
 
     /// @brief Prepare the current backend frame slot before frame-affined tasks run.

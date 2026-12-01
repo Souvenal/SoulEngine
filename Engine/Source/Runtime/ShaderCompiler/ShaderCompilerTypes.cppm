@@ -33,6 +33,9 @@ export struct ShaderEntry {
     String        EntryPoint = {};
     ShaderBackend Backend    = ShaderBackend::Slang;
 
+    /// @brief Source defines shared by the linked program. Entries must agree on values for shared names.
+    std::map<String, String> Defines = {};
+
     bool operator==(const ShaderEntry&) const = default;
 };
 
@@ -42,7 +45,9 @@ export struct GraphicsCompileDesc {
     ShaderEntry Fragment = {};
 
     /// Additional include search directories.
-    std::span<const Path> IncludeDirs = {};
+    std::vector<Path> IncludeDirs = {};
+
+    [[nodiscard]] auto operator==(const GraphicsCompileDesc&) const -> bool = default;
 };
 
 /// @brief Descriptor for a compute-pipeline shader compile request.
@@ -50,7 +55,9 @@ export struct ComputeCompileDesc {
     ShaderEntry Compute = {};
 
     /// Additional include search directories.
-    std::span<const Path> IncludeDirs = {};
+    std::vector<Path> IncludeDirs = {};
+
+    [[nodiscard]] auto operator==(const ComputeCompileDesc&) const -> bool = default;
 };
 
 /// @brief One logical ray-tracing hit group compile request.
@@ -71,7 +78,9 @@ export struct RayTracingCompileDesc {
     std::vector<ShaderEntry>                   CallableEntries = {};
 
     /// Additional include search directories.
-    std::span<const Path> IncludeDirs = {};
+    std::vector<Path> IncludeDirs = {};
+
+    [[nodiscard]] auto operator==(const RayTracingCompileDesc&) const -> bool = default;
 };
 
 /// @brief Abstract backend for shading-language compilation.
