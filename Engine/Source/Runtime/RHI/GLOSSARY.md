@@ -43,21 +43,33 @@ State object, not a resource — no views, no upload, no per-frame lifetime. Exi
 GPU-to-CPU readback consumer object — the same category as sampler (no views, no bindings, no upload). A transfer pass records a texture readback into a backend-internal ring that is never a graph resource; reads are game-thread polled with newest-completed semantics, and the one-write-per-frame-per-stream contract keeps the reader and allocator disjoint.
 
 **Pipeline**:
-Backend-polymorphic payload retained by bind, draw, dispatch, push-constant, parameter-binding, or trace commands. Host-provided specialization-constant values are fixed at creation and are part of the pipeline identity — two value sets must yield two pipelines.
+Backend-polymorphic object for one concrete shader combination and pipeline state. The compiled pass retains the pipeline, which owns the backend layout used to prepare bindings. Specialization constant values are fixed at creation and are part of the pipeline identity.
 
 ### Frame model
 
 **RenderDevice**:
 Process-wide RHI singleton. Resource creation runs synchronously on the calling thread; descriptors never carry data — uploads and acceleration-structure builds are decoupled into frame-affined tasks (ADR 05).
 
-**CommandList**:
-Move-only frame packet of ordered pass entries (graphics, compute, transfer, ray tracing) with an optional ImGui presentation overlay. Every resource-bearing command field is ref-backed, so command recording never depends on raw observers.
+**Command list**:
+An owned, ordered sequence of RHI instructions for one graphics, compute, transfer, or ray-tracing pass.
 
 **Pass**:
-A graphics, compute, transfer, or ray-tracing scope containing declarative command work. Attachments, pipelines, draw buffers, shader-parameter resources, and the presentation source are ref-backed; color and depth attachments may explicitly load instead of clear when a post-process overlays an existing target.
+A graphics, compute, transfer, or ray-tracing scope of work. Graphics attachments define the scope in which draws run.
 
-**Pass entry / Prologue**:
-The frame packet's unit: a pass plus its destination-only transition set, produced by the RenderGraph from the pass's declared accesses (ADR 05). A transition is a view plus a stage mask — a state requirement, not a barrier.
+**Pass graph**:
+The compiled RHI work of one RenderGraph, with pass nodes, graph-local predecessor indices, and a deterministic execution order. A render result holds its pass graphs in frame execution order.
+
+**Pass node**:
+A compiled pass with a payload, a prologue, and graph-local dependencies.
+
+**Pass payload**:
+A pass's command list and any pipeline, shader bindings, or attachments required to record its work in the backend.
+
+**Prologue**:
+The destination resource state requirements of a pass, derived from its declared accesses.
+
+**Shader bindings**:
+Owned resource views and push constant values for one pass execution, addressed by reflected parameter path. The backend resolves them against the selected pipeline during recording.
 
 **Frame completion**:
 Backend-independent token returned at end-of-frame; the owning frame slot retains its render result until the token confirms GPU completion (ADR 03).
@@ -65,12 +77,11 @@ Backend-independent token returned at end-of-frame; the owning frame slot retain
 **Frame-affined task**:
 A task-graph callback tagged with the producer thread's frame ordinal; the RHI queue executes only callbacks matching the current frame ordinal. Uploads and acceleration-structure builds ride this transport, so one producer frame's writes land atomically.
 
-**Shader parameters**:
-Copyable CPU-side values partitioned by reflected descriptor-set layout; the snapshot carries ref-backed textures, samplers, and buffers.
+**Backbuffer**:
+The stable importable color texture that resolves to the currently acquired swapchain image during RHI recording.
 
 **Present**:
-The explicit blit-to-swapchain command issued by a transfer pass, always blitting the complete source target into the destination viewport with a fixed nearest filter. There is no present flag on passes, views, or usage bits (ADR 05).
-_Avoid_: implicit present, present pass flag, present layout at any layer above the backend.
+The backend operation that submits the acquired backbuffer for display after the frame's writes (ADR 05).
 
 ### Synchronization and lifetime
 

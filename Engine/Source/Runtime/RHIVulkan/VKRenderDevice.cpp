@@ -15,7 +15,7 @@ module;
 
 module RHIVulkan.RenderDevice;
 
-import RHI; // RenderPassList and RHI command types.
+import RHI; // RHIPassGraph and RHI command types.
 import TaskGraph;
 import vulkan;
 import std;
@@ -31,9 +31,7 @@ import RHIVulkan.Staging;
 import RHIVulkan.FrameContext;
 import RHIVulkan.Capability;
 import RHIVulkan.Descriptor;
-import RHIVulkan.ShaderBindingSet;
 import RHIVulkan.Pipeline;
-import RHIVulkan.RayTracingPipeline;
 import RHIVulkan.AccelerationStructure;
 import RHIVulkan.Sampler;
 import RHIVulkan.Texture;
@@ -81,16 +79,18 @@ auto VulkanRenderDevice::Initialize(IWindowSystem* WindowSys) -> std::expected<v
     // Tracy GPU profiling
 
     // Global descriptor manager
-    auto Descriptors =
-        VulkanDescriptorManager::Create(m_ResourceContext->GetDevice(), m_ResourceContext->GetDebugUtils());
+    auto Descriptors = VulkanDescriptorManager::Create(*m_ResourceContext);
     if (!Descriptors)
         return std::unexpected(Descriptors.error().Append("VulkanDescriptorManager creation failed"));
     m_DescriptorManager = std::move(*Descriptors);
 
     auto Swapchain = VulkanSwapchain::Create(*m_ResourceContext);
     if (!Swapchain)
-        return std::unexpected(Swapchain.error());
+        return std::unexpected(Swapchain.error().Append("VulkanSwapchain creation failed"));
     m_Swapchain = std::move(*Swapchain);
+    // The logical texture borrows the device member's address for its lifetime.
+    if (auto BackBuffer = m_Swapchain.CreateBackBuffer(); !BackBuffer)
+        return std::unexpected(BackBuffer.error());
     // VulkanFrameContext
 
     // Each frame slot gets its own Pool, PrimaryBuffer, and SubPool.
@@ -142,38 +142,29 @@ auto VulkanRenderDevice::Initialize(IWindowSystem* WindowSys) -> std::expected<v
     return {};
 }
 
+auto VulkanRenderDevice::GetBackBuffer() const -> RHIRef<RHITexture> {
+    return m_Swapchain.GetBackBuffer();
+}
+
 auto VulkanRenderDevice::BeginFrame() -> std::expected<void, ErrorMessage> {
+    auto& Frame = m_FrameContext[m_CurrentFrame];
+
     // Publish the executing frame slot so frame-slotted payloads (TLAS) resolve their internal slot
     // during this frame's command recording.
     m_ResourceContext->SetCurrentFrameIndex(m_CurrentFrame);
     // CPU-GPU sync: wait for the timeline semaphore to reach the value from N frames ago (when this slot
     // was last signalled).
-    uint64_t WaitValue = m_FrameContext[m_CurrentFrame].SubmissionCompleteTimelineValue;
+    uint64_t WaitValue = Frame.SubmissionCompleteTimelineValue;
     m_ResourceContext->GetTimeline().Wait(WaitValue);
 
     // GPU done with this frame slot — safe to free scratch secondaries.
-    m_FrameContext[m_CurrentFrame].ScratchSecondaries.clear();
+    Frame.ScratchSecondaries.clear();
 
-    auto& PresentCompleteSema = m_FrameContext[m_CurrentFrame].PresentComplete;
-    auto  AcquireRes          = m_Swapchain.AcquireNextImage(PresentCompleteSema);
-    while (AcquireRes == vk::Result::eErrorOutOfDateKHR || AcquireRes == vk::Result::eSuboptimalKHR) {
-        auto R = m_Swapchain.Recreate();
-        if (!R)
-            return std::unexpected(R.error().Append("VulkanSwapchain recreation failed after AcquireNextImage error"));
-
-        auto NewSema = m_ResourceContext->GetDevice().createSemaphore({});
-        if (NewSema.result != vk::Result::eSuccess)
-            return std::unexpected(ErrorMessage("Failed to create present-complete semaphore for retry"));
-        m_FrameContext[m_CurrentFrame].PresentComplete = std::move(NewSema.value);
-        AcquireRes = m_Swapchain.AcquireNextImage(m_FrameContext[m_CurrentFrame].PresentComplete);
-    }
-    if (AcquireRes != vk::Result::eSuccess) {
-        return std::unexpected(
-            ErrorMessage(Format("AcquireNextImage failed after swapchain recreation: {}", vk::to_string(AcquireRes))));
-    }
+    if (auto R = m_Swapchain.AcquireNextImage(Frame); !R)
+        return std::unexpected(R.error().Append("BeginFrame: swapchain image acquisition failed"));
 
     // Begin primary command buffer (AS phase, the frame's pass secondary, present)
-    auto& Primary = m_FrameContext[m_CurrentFrame].PrimaryBuffer;
+    auto& Primary = Frame.PrimaryBuffer;
     Primary.reset({});
     vk::CommandBufferBeginInfo PrimaryBegin{
         .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit,
@@ -216,25 +207,9 @@ auto VulkanRenderDevice::CreateSampler(StringView Name, const RHISamplerDesc& De
         });
 }
 
-auto VulkanRenderDevice::CreateShaderBindingSet(StringView Name, const RHIShaderBindingSetDesc& Desc)
-    -> std::expected<RHIRef<RHIShaderBindingSet>, ErrorMessage> {
-    if (!m_ResourceContext)
-        return std::unexpected(ErrorMessage("Vulkan shader binding set requires resource context"));
-
-    auto Created = VulkanShaderBindingSet::Create(*m_ResourceContext, m_DescriptorManager, Name, Desc);
-    if (!Created)
-        return std::unexpected(Created.error());
-
-    auto                      Resource = RHIRef<RHIShaderBindingSet>::Create();
-    UPtr<RHIShaderBindingSet> Payload  = std::move(*Created);
-    if (auto Publish = Resource.Publish(std::move(Payload), RHIRefState::Ready); !Publish)
-        return std::unexpected(Publish.error());
-    return Resource;
-}
-
 auto VulkanRenderDevice::CreateGraphicsPipeline(StringView Name, const RHIGraphicsPipelineDesc& Desc)
     -> std::expected<RHIRef<RHIGraphicsPipeline>, ErrorMessage> {
-    auto Result = VulkanGraphicsPipeline::Create(*m_ResourceContext, Name, Desc);
+    auto Result = VulkanGraphicsPipeline::Create(*m_ResourceContext, m_DescriptorManager, Name, Desc);
     if (!Result)
         return std::unexpected(Result.error());
 
@@ -247,7 +222,7 @@ auto VulkanRenderDevice::CreateGraphicsPipeline(StringView Name, const RHIGraphi
 
 auto VulkanRenderDevice::CreateComputePipeline(StringView Name, const RHIComputePipelineDesc& Desc)
     -> std::expected<RHIRef<RHIComputePipeline>, ErrorMessage> {
-    auto Result = VulkanComputePipeline::Create(*m_ResourceContext, Name, Desc);
+    auto Result = VulkanComputePipeline::Create(*m_ResourceContext, m_DescriptorManager, Name, Desc);
     if (!Result)
         return std::unexpected(Result.error());
 
@@ -260,7 +235,7 @@ auto VulkanRenderDevice::CreateComputePipeline(StringView Name, const RHICompute
 
 auto VulkanRenderDevice::CreateRayTracingPipeline(StringView Name, const RHIRayTracingPipelineDesc& Desc)
     -> std::expected<RHIRef<RHIRayTracingPipeline>, ErrorMessage> {
-    auto Result = VulkanRayTracingPipeline::Create(*m_ResourceContext, m_StagingBelt, Name, Desc);
+    auto Result = VulkanRayTracingPipeline::Create(*m_ResourceContext, m_DescriptorManager, m_StagingBelt, Name, Desc);
     if (!Result)
         return std::unexpected(Result.error());
 
@@ -272,11 +247,12 @@ auto VulkanRenderDevice::CreateRayTracingPipeline(StringView Name, const RHIRayT
 }
 
 auto VulkanRenderDevice::Tick() -> std::expected<void, ErrorMessage> {
-    m_DescriptorManager.Tick();
     // Frame begin: reserve the frame-begin timeline value ahead of this frame's submissions; the buffer
     // chain retires what the device timeline has passed, then seals the previous frame's pending uploads
     // against it (the next real submission covers the reserved value).
-    const Uint64 FrameBeginTimelineValue = m_ResourceContext->GetTimeline().IncreaseHostValue();
+    auto&        Timeline                = m_ResourceContext->GetTimeline();
+    const Uint64 FrameBeginTimelineValue = Timeline.IncreaseHostValue();
+    m_DescriptorManager.Tick();
     m_BufferManager.Tick(FrameBeginTimelineValue);
     m_StagingBelt.Tick(FrameBeginTimelineValue);
     m_AccelerationStructureManager.Tick(FrameBeginTimelineValue);
@@ -388,8 +364,8 @@ auto VulkanRenderDevice::InitializeImGui(IWindowSystem* WindowSys) -> std::expec
     return {};
 }
 
-auto VulkanRenderDevice::RecordImGuiPresentationOverlay(vk::raii::CommandBuffer&              Buf,
-                                                        const RHIImGuiPresentationOverlayCmd& Overlay)
+auto VulkanRenderDevice::RecordImGuiPresentationOverlay(vk::raii::CommandBuffer&           Buf,
+                                                        const RHIImGuiPresentationOverlay& Overlay)
     -> std::expected<void, ErrorMessage> {
     const LabelScope OverlayLabel{*m_ResourceContext, Buf, "ImGuiOverlay"};
     if (!Overlay.Snapshot || !Overlay.TextureQueue || !Overlay.TextureMutex)
@@ -399,7 +375,7 @@ auto VulkanRenderDevice::RecordImGuiPresentationOverlay(vk::raii::CommandBuffer&
         Overlay.TextureQueue->ProcessRequests(&Overlay.Snapshot->DrawData);
     }
 
-    const auto DstImage = m_Swapchain.GetImage(m_Swapchain.GetCurrentIndex());
+    const auto DstImage = m_Swapchain.GetCurrentImage();
     // The overlay follows the blit and alpha-blends over the scene, so it must load and preserve the
     // existing swapchain color.
     m_ResourceContext->GetImageTracker().Transition(
@@ -411,9 +387,10 @@ auto VulkanRenderDevice::RecordImGuiPresentationOverlay(vk::raii::CommandBuffer&
                                   .baseArrayLayer = 0,
                                   .layerCount     = 1},
         VulkanImageState{
-            .stage  = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
-            .access = vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite,
-            .layout = vk::ImageLayout::eColorAttachmentOptimal,
+            .stage   = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+            .access  = vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite,
+            .layout  = vk::ImageLayout::eColorAttachmentOptimal,
+            .isWrite = true,
         });
 
     const auto                  Extent = m_Swapchain.GetExtent();
@@ -444,8 +421,8 @@ auto VulkanRenderDevice::EmitPassPrologue(vk::raii::CommandBuffer& Primary, cons
             return std::unexpected(ErrorMessage("Execute: prologue references an invalid buffer"));
         const auto&  VulkanBuf = static_cast<const VulkanBuffer&>(*Buffer);
         // Belt slices track at their allocation offset; persistent (imported) buffers track at offset 0.
-        const auto*  Prop      = VulkanBuf.GetProp<TransientBufferProp>();
-        const Uint64 Offset    = Prop ? Prop->Allocation.Offset : 0;
+        const auto   Prop      = VulkanBuf.GetProp<TransientBufferProp>();
+        const Uint64 Offset    = Prop ? Prop->get().Allocation.Offset : 0;
         m_ResourceContext->GetBufferTracker().Transition(
             Primary,
             VulkanBuf.GetVkBuffer(),
@@ -462,10 +439,12 @@ auto VulkanRenderDevice::EmitPassPrologue(vk::raii::CommandBuffer& Primary, cons
         if (!Target)
             return std::unexpected(ErrorMessage("Execute: prologue references an invalid texture"));
         const auto& VulkanTarget = static_cast<const VulkanTexture&>(*Target);
-        const auto  Aspect       = ToVkImageAspect(VulkanTarget.GetFormat());
+        if (!VulkanTarget.GetVkImage())
+            return std::unexpected(ErrorMessage("Execute: prologue texture has no active image"));
+        const auto Aspect = ToVkImageAspect(VulkanTarget.GetFormat());
         // Ranges are always concrete for the tracker: a whole-chain view resolves against the payload's
         // own mip count here.
-        const auto  Range =
+        const auto Range =
             vk::ImageSubresourceRange{.aspectMask     = Aspect,
                                       .baseMipLevel   = Transition.View.Range.MipLevelCount == kRHIRemainingSubresources
                                                             ? 0
@@ -533,12 +512,15 @@ auto VulkanRenderDevice::Execute(RenderResult& Result) -> std::expected<void, Er
     if (auto R = m_AccelerationStructureManager.RecordBuildBatch(FC, m_CurrentFrame, Primary); !R)
         return std::unexpected(R.error().Append("Execute: AS build work failed"));
 
+    const auto Graphs = std::span<const RHIPassGraph>{Result.PassGraphs};
+    auto       Nodes  = Graphs | std::views::transform(&RHIPassGraph::Nodes) | std::views::join;
+
     // All passes record into ONE frame secondary: the pass producer's writes, each pass's prologue
     // barrier, and the pass's reads stay in a single command-buffer context so synchronization validation
     // resolves hazards at record time (syncval does not resolve cross-secondary boundary hazards against
     // barriers).
     vk::raii::CommandBuffer* SecBuf = nullptr;
-    if (!Result.CmdList.Entries.empty()) {
+    if (!Nodes.empty()) {
         vk::CommandBufferAllocateInfo Alloc{
             .commandPool        = *m_FrameContext[m_CurrentFrame].SubPool,
             .level              = vk::CommandBufferLevel::eSecondary,
@@ -565,87 +547,67 @@ auto VulkanRenderDevice::Execute(RenderResult& Result) -> std::expected<void, Er
             return std::unexpected(ErrorMessage(Format("Execute: secondary CB begin failed: {}", vk::to_string(R))));
     }
 
-    for (std::size_t PassIndex = 0; PassIndex < Result.CmdList.Entries.size(); ++PassIndex) {
-        const auto& Entry = Result.CmdList.Entries[PassIndex];
-        const auto& Pass  = Entry.Pass;
-        if (!Pass)
-            return std::unexpected(ErrorMessage(Format("Execute: pass {} is null", PassIndex)));
-        auto* Pipeline = Pass->GetPipeline();
-        // Transfer passes have no pipeline; all other passes must have one.
-        if (Pass->GetType() != RHIPassType::Transfer && !Pipeline)
-            return std::unexpected(ErrorMessage(Format("Execute: pass {} has no pipeline", Pass->GetName())));
-        if (auto R = Pass->Record(); !R)
-            return std::unexpected(R.error().Append(Format("Execute: pass {} recording failed", Pass->GetName())));
-
+    for (const auto& Node : Nodes) {
         // The graph-declared prologue is materialized ahead of the pass's commands inside the shared
         // frame secondary.
-        if (auto R = EmitPassPrologue(*SecBuf, Entry.Prologue); !R)
-            return std::unexpected(R.error().Append(Format("Execute: pass {} prologue failed", Pass->GetName())));
+        if (auto R = EmitPassPrologue(*SecBuf, Node.Prologue); !R)
+            return std::unexpected(R.error().Append(Format("Execute: pass {} prologue failed", Node.Name)));
 
-        {
-            const LabelScope PassLabel{*m_ResourceContext, *SecBuf, Pass->GetName()};
-            const auto       RecordCommands = [&](auto& Visitor) -> std::expected<void, ErrorMessage> {
-                if (Visitor.GetError())
-                    return std::unexpected(*Visitor.GetError());
-                for (const auto& Cmd : Pass->GetCommands()) {
-                    std::visit(Visitor, Cmd);
-                    if (Visitor.GetError())
-                        return std::unexpected(*Visitor.GetError());
+        const LabelScope PassLabel{*m_ResourceContext, *SecBuf, Node.Name};
+        const auto       Recorded = std::visit(
+            [&](const auto& Payload) -> std::expected<void, ErrorMessage> {
+                using PayloadType         = std::remove_cvref_t<decltype(Payload)>;
+                const auto RecordCommands = [&](auto&& Visitor) -> std::expected<void, ErrorMessage> {
+                    for (const auto& Command : Payload.Commands.GetCommands()) {
+                        // Each visitor handles a subset of the shared command variant.
+                        const bool IsSupported = std::visit(
+                            [&](const auto& Cmd) {
+                                if constexpr (requires { Visitor(Cmd); }) {
+                                    Visitor(Cmd);
+                                    return true;
+                                }
+                                return false;
+                            },
+                            Command);
+                        if (!IsSupported)
+                            return std::unexpected(
+                                ErrorMessage("Command is not supported by this Vulkan pass visitor"));
+                        if constexpr (requires { Visitor.GetError(); }) {
+                            if (const auto& Error = Visitor.GetError(); Error)
+                                return std::unexpected(*Error);
+                        }
+                    }
+                    return {};
+                };
+
+                if constexpr (std::same_as<PayloadType, RHITransferPassPayload>) {
+                    VulkanTransferCmdVisitor Visitor{*SecBuf};
+                    return RecordCommands(Visitor);
+                } else {
+                    auto* Pipeline = Payload.Pipeline.TryGet();
+                    if (!Pipeline)
+                        return std::unexpected(ErrorMessage("Pass pipeline is not ready"));
+
+                    if constexpr (std::same_as<PayloadType, RHIGraphicsPassPayload>) {
+                        return VulkanGraphicsCmdVisitor::Create(static_cast<VulkanGraphicsPipeline&>(*Pipeline),
+                                                                Payload.Bindings,
+                                                                Payload.Attachments,
+                                                                *SecBuf)
+                            .and_then(RecordCommands);
+                    } else if constexpr (std::same_as<PayloadType, RHIComputePassPayload>) {
+                        return VulkanComputeCmdVisitor::Create(
+                                   static_cast<VulkanComputePipeline&>(*Pipeline), Payload.Bindings, *SecBuf)
+                            .and_then(RecordCommands);
+                    } else {
+                        return VulkanRayTracingCmdVisitor::Create(
+                                   static_cast<VulkanRayTracingPipeline&>(*Pipeline), Payload.Bindings, *SecBuf)
+                            .and_then(RecordCommands);
+                    }
                 }
-                return {};
-            };
-
-            std::expected<void, ErrorMessage> RecordResult;
-            switch (Pass->GetType()) {
-            case RHIPassType::Graphics: {
-                const auto& GraphicsPass = static_cast<const IRHIGraphicsPass&>(*Pass);
-                auto*       GfxPipeline  = static_cast<VulkanGraphicsPipeline*>(Pipeline);
-                if (!GfxPipeline)
-                    return std::unexpected(ErrorMessage("Execute: graphics pass has no pipeline"));
-                VulkanGraphicsCmdVisitor Visitor{
-                    *GfxPipeline,
-                    GraphicsPass.GetAttachments(),
-                    *SecBuf,
-                    *m_ResourceContext,
-                };
-                RecordResult = RecordCommands(Visitor);
-                break;
-            }
-            case RHIPassType::Compute: {
-                auto* CompPipeline = static_cast<VulkanComputePipeline*>(Pipeline);
-                if (!CompPipeline)
-                    return std::unexpected(ErrorMessage("Execute: compute pass has no pipeline"));
-                VulkanComputeCmdVisitor Visitor{
-                    *CompPipeline,
-                    *SecBuf,
-                    *m_ResourceContext,
-                };
-                RecordResult = RecordCommands(Visitor);
-                break;
-            }
-            case RHIPassType::RayTracing: {
-                auto* RtPipeline = static_cast<VulkanRayTracingPipeline*>(Pipeline);
-                if (!RtPipeline)
-                    return std::unexpected(ErrorMessage("Execute: ray-tracing pass has no pipeline"));
-                VulkanRayTracingCmdVisitor Visitor{
-                    *RtPipeline,
-                    *SecBuf,
-                    *m_ResourceContext,
-                };
-                RecordResult = RecordCommands(Visitor);
-                break;
-            }
-            case RHIPassType::Transfer: {
-                VulkanTransferCmdVisitor Visitor{*SecBuf, *m_ResourceContext, m_Swapchain};
-                RecordResult = RecordCommands(Visitor);
-                break;
-            }
-            default:
-                return std::unexpected(ErrorMessage("Execute: unknown pass type"));
-            }
-            if (!RecordResult)
-                return std::unexpected(RecordResult.error());
-        }
+            },
+            Node.Payload);
+        if (!Recorded)
+            return std::unexpected(Recorded.error().Append(Format("Execute: pass {} recording failed", Node.Name)));
     }
 
     if (SecBuf) {
@@ -655,27 +617,24 @@ auto VulkanRenderDevice::Execute(RenderResult& Result) -> std::expected<void, Er
         Primary.executeCommands({static_cast<vk::CommandBuffer>(**SecBuf)});
     }
 
-    // Present is explicit: BlitToSwapchain transfer passes already recorded their blits as pass commands
-    // above; nothing implicit here.
-
-    // Primary CB was already prepared in BeginFrame. Presentation overlays follow all pass-local output
-    // blits and preserve the final swapchain contents.
-    if (Result.CmdList.ImGuiPresentationOverlay) {
-        if (auto R = RecordImGuiPresentationOverlay(Primary, *Result.CmdList.ImGuiPresentationOverlay); !R)
+    const auto                      Image = m_Swapchain.GetCurrentImage();
+    const vk::ImageSubresourceRange Range{
+        .aspectMask = vk::ImageAspectFlagBits::eColor,
+        .levelCount = 1,
+        .layerCount = 1,
+    };
+    auto& Tracker = m_ResourceContext->GetImageTracker();
+    if (Result.ImGuiPresentationOverlay) {
+        if (auto R = RecordImGuiPresentationOverlay(Primary, *Result.ImGuiPresentationOverlay); !R)
             return std::unexpected(R.error());
     }
-    m_ResourceContext->GetImageTracker().Transition(
-        Primary,
-        m_Swapchain.GetImage(m_Swapchain.GetCurrentIndex()),
-        vk::ImageSubresourceRange{.aspectMask     = vk::ImageAspectFlagBits::eColor,
-                                  .baseMipLevel   = 0,
-                                  .levelCount     = 1,
-                                  .baseArrayLayer = 0,
-                                  .layerCount     = 1},
-        VulkanImageState{
-            .stage  = vk::PipelineStageFlagBits2::eTransfer,
-            .layout = vk::ImageLayout::ePresentSrcKHR,
-        });
+    Tracker.Transition(Primary,
+                       Image,
+                       Range,
+                       VulkanImageState{
+                           .stage  = vk::PipelineStageFlagBits2::eTransfer,
+                           .layout = vk::ImageLayout::ePresentSrcKHR,
+                       });
     return {};
 }
 
@@ -689,26 +648,27 @@ auto VulkanRenderDevice::EndFrame() -> std::expected<RHIFrameCompletion, ErrorMe
 
     vk::CommandBufferSubmitInfo PrimarySubmitInfo{.commandBuffer = *Primary};
 
-    vk::SemaphoreSubmitInfo PresentCompleteSema{
-        .semaphore = *m_FrameContext[m_CurrentFrame].PresentComplete,
-        .stageMask = vk::PipelineStageFlagBits2::eTransfer,
+    vk::SemaphoreSubmitInfo ReadyForRenderSema{
+        .semaphore = *FC.ReadyForRender,
+        .stageMask = vk::PipelineStageFlagBits2::eAllCommands,
     };
-    vk::SemaphoreSubmitInfo RenderingCompleteSema{
-        .semaphore = m_Swapchain.GetCurrentRenderCompleteSemaphore(),
-        .stageMask = vk::PipelineStageFlagBits2::eBottomOfPipe,
+    vk::SemaphoreSubmitInfo ReadyForPresentSema{
+        .semaphore = m_Swapchain.GetCurrentReadyForPresentSemaphore(),
+        .stageMask = vk::PipelineStageFlagBits2::eAllCommands,
     };
 
+    // Signal past the reservations from frame begin and recording, including descriptor borrows and readback.
     auto TimelineSignalSema =
-        m_ResourceContext->GetTimeline().GetSignalSubmitInfo(vk::PipelineStageFlagBits2::eColorAttachmentOutput);
+        m_ResourceContext->GetTimeline().GetSignalSubmitInfo(vk::PipelineStageFlagBits2::eAllCommands);
 
     vk::SemaphoreSubmitInfo SignalSemas[] = {
-        RenderingCompleteSema,
+        ReadyForPresentSema,
         TimelineSignalSema,
     };
 
     vk::SubmitInfo2 SubmitInfo2{
         .waitSemaphoreInfoCount   = 1,
-        .pWaitSemaphoreInfos      = &PresentCompleteSema,
+        .pWaitSemaphoreInfos      = &ReadyForRenderSema,
         .commandBufferInfoCount   = 1,
         .pCommandBufferInfos      = &PrimarySubmitInfo,
         .signalSemaphoreInfoCount = 2,
@@ -719,13 +679,8 @@ auto VulkanRenderDevice::EndFrame() -> std::expected<RHIFrameCompletion, ErrorMe
 
     m_FrameContext[m_CurrentFrame].SubmissionCompleteTimelineValue = TimelineSignalSema.value;
 
-    auto PresentRes = m_Swapchain.Present(m_ResourceContext->GetGraphicsQueue());
-    if (PresentRes == vk::Result::eErrorOutOfDateKHR || PresentRes == vk::Result::eSuboptimalKHR) {
-        if (auto R = m_Swapchain.Recreate(); !R)
-            return std::unexpected(R.error().Append("VulkanSwapchain recreation failed after Present error"));
-    } else if (PresentRes != vk::Result::eSuccess) {
-        return std::unexpected(ErrorMessage(Format("Present failed: {}", vk::to_string(PresentRes))));
-    }
+    if (auto Presented = m_Swapchain.Present(m_ResourceContext->GetGraphicsQueue()); !Presented)
+        return std::unexpected(Presented.error().Append("EndFrame: swapchain present failed"));
 
     m_CurrentFrame = (m_CurrentFrame + 1) % m_FramesInFlight;
     return RHIFrameCompletion{.Value = TimelineSignalSema.value};

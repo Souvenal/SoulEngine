@@ -10,6 +10,7 @@ import std;
 
 import RHIVulkan.Context;
 import RHIVulkan.Debug;
+import RHIVulkan.Types;
 
 namespace SoulEngine {
 
@@ -30,6 +31,7 @@ export enum class VulkanRingMemoryClass : Uint8 {
 /// MappedData null.
 export struct RingAllocation {
     vk::Buffer        Buffer     = nullptr; ///< backing instance's buffer; non-owning, retired by the ring
+    VulkanObjectId    BufferId   = 0;
     std::byte*        MappedData = nullptr; ///< persistently mapped host pointer to the range start (HostMapped only)
     Uint64            Offset     = 0;       ///< range start within the buffer
     Uint64            Size       = 0;       ///< range size in bytes (unpadded)
@@ -117,6 +119,7 @@ export class VulkanRingBuffer {
 
         VmaAllocator      Allocator   = nullptr; ///< borrowed from the resource context
         vk::Buffer        Buffer      = nullptr;
+        VulkanObjectId    BufferId    = 0;
         VmaAllocation     Allocation  = nullptr;
         std::byte*        Mapped      = nullptr; ///< persistent map of the whole instance (HostMapped only)
         /// @brief Base device address.

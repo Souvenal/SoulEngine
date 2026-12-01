@@ -3,11 +3,7 @@
 
 #include <gtest/gtest.h>
 
-import RHI;
-import Shader;
-import ShaderCompiler;
-import RHIVulkan;
-import WindowSystem;
+import RHIVulkan.Pipeline;
 import std;
 import Core;
 

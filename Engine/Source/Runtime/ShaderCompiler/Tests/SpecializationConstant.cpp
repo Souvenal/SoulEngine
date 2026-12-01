@@ -76,24 +76,24 @@ TEST_F(SpecializationConstantTest, ReflectsSpecializationConstants) {
     const auto& Constants = Result->Reflection.SpecializationConstants;
     ASSERT_EQ(Constants.size(), 3UL);
 
-    const auto FindByName = [&Constants](StringView Name) {
-        return std::ranges::find_if(Constants, [&](const auto& C) { return C.Name == Name; });
+    const auto FindByPath = [&Constants](StringView ParameterPath) {
+        return std::ranges::find(Constants, ParameterPath, &ShaderSpecializationConstant::ParameterPath);
     };
 
-    auto It = FindByName("IS_INPUT_ENVIRONMENT_MAP");
+    auto It = FindByPath("IS_INPUT_ENVIRONMENT_MAP");
     ASSERT_NE(It, Constants.end());
     EXPECT_EQ(It->ScalarType, ShaderScalarType::Bool);
     ASSERT_TRUE(It->DefaultValue.has_value());
     EXPECT_EQ(*It->DefaultValue, 1);
 
-    It = FindByName("SAMPLE_COUNT");
+    It = FindByPath("SAMPLE_COUNT");
     ASSERT_NE(It, Constants.end());
     EXPECT_EQ(It->ConstantId, 7U);
     EXPECT_EQ(It->ScalarType, ShaderScalarType::Uint32);
     ASSERT_TRUE(It->DefaultValue.has_value());
     EXPECT_EQ(*It->DefaultValue, 16);
 
-    It = FindByName("BLEND_FACTOR");
+    It = FindByPath("BLEND_FACTOR");
     ASSERT_NE(It, Constants.end());
     EXPECT_EQ(It->ScalarType, ShaderScalarType::Float32);
     // Float has no Slang SDK default getter.

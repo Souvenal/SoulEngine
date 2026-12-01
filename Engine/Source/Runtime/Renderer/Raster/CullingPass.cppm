@@ -23,18 +23,19 @@ export struct CullingPushConstants {
 ///
 /// Future: frustum-culls instances into ViewInstanceBuffer via atomic append and regenerates
 /// ViewIndirectBuffer grouped by geometryID on the GPU.
-export class CullingPass final : public IRHIComputePass {
+export class CullingPass {
   public:
-    static constexpr StringView Name = "CullingPass";
-    [[nodiscard]] auto          GetName() const noexcept -> StringView override {
-        return Name;
-    }
+    static constexpr StringView  Name = "CullingPass";
+    static constexpr RHIPassType Type = RHIPassType::Compute;
 
-    /// Static pipeline descriptor for PipelineRegistry::Register<CullingPass>().
+    /// @brief Describes the pipeline built asynchronously on the first required use.
     [[nodiscard]] static auto BuildPipelineRequest() -> ComputePipelineRequest {
         const auto ShaderPath = EnginePaths::Get().EngineShadersDirPath() / "Raster" / "CullingCompute.slang";
         return ComputePipelineRequest{
-            .ComputeEntry = {.SourcePath = ShaderPath, .EntryPoint = "cullMain"},
+            .Shader =
+                {
+                    .Compute = {.SourcePath = ShaderPath, .EntryPoint = "cullMain"},
+                },
         };
     }
 
@@ -49,42 +50,32 @@ export class CullingPass final : public IRHIComputePass {
         Uint32                                                  CommandCount  = 0;
     };
 
-    CullingPass(UPtr<Parameter> In) : m_Parameter(std::move(In)) {}
+    [[nodiscard]] static auto BuildBindings(const Parameter& Params) -> RHIShaderBindings {
+        RHIShaderBindings Bindings;
+        Bindings.SetBuffer("g_cullPass.sceneInstances", Params.SceneInstances.ResolvedView());
+        Bindings.SetBuffer("g_cullPass.sceneIndirectCommands", Params.SceneIndirect.ResolvedView());
+        Bindings.SetBuffer("g_cullPass.geometryTable.records", Params.GeometryTable.ResolvedView());
+        Bindings.SetBuffer("g_cullPass.viewInstances", Params.ViewInstances.ResolvedView());
+        Bindings.SetBuffer("g_cullPass.viewIndirectCommands", Params.ViewIndirect.ResolvedView());
+        Bindings.SetBuffer("g_cullPass.viewCounter", Params.ViewCounter.ResolvedView());
 
-    [[nodiscard]] auto Record() -> std::expected<void, ErrorMessage> override {
-        m_Commands.clear();
+        Bindings.AddPushConstants("push",
+                                  CullingPushConstants{
+                                      .InstanceCount = Params.InstanceCount,
+                                      .CommandCount  = Params.CommandCount,
+                                  });
 
-        if (!m_Parameter->SceneInstances.Resolved || !m_Parameter->SceneIndirect.Resolved ||
-            !m_Parameter->GeometryTable.Resolved || !m_Parameter->ViewInstances.Resolved ||
-            !m_Parameter->ViewIndirect.Resolved || !m_Parameter->ViewCounter.Resolved ||
-            m_Parameter->InstanceCount == 0)
-            return std::unexpected(ErrorMessage("Culling pass resources are not ready"));
-
-        if (auto R = BindResources(std::array{
-                RHIShaderBindingRequest{"g_cullPass.sceneInstances", m_Parameter->SceneInstances.ResolvedView()},
-                RHIShaderBindingRequest{"g_cullPass.sceneIndirectCommands", m_Parameter->SceneIndirect.ResolvedView()},
-                RHIShaderBindingRequest{"g_cullPass.geometryTable.records", m_Parameter->GeometryTable.ResolvedView()},
-                RHIShaderBindingRequest{"g_cullPass.viewInstances", m_Parameter->ViewInstances.ResolvedView()},
-                RHIShaderBindingRequest{"g_cullPass.viewIndirectCommands", m_Parameter->ViewIndirect.ResolvedView()},
-                RHIShaderBindingRequest{"g_cullPass.viewCounter", m_Parameter->ViewCounter.ResolvedView()},
-            });
-            !R)
-            return std::unexpected(R.error());
-
-        if (auto R = PushConstants(0,
-                                   CullingPushConstants{
-                                       .InstanceCount = m_Parameter->InstanceCount,
-                                       .CommandCount  = m_Parameter->CommandCount,
-                                   });
-            !R)
-            return std::unexpected(R.error());
-
-        Dispatch((std::max(m_Parameter->InstanceCount, m_Parameter->CommandCount) + 63) / 64);
-        return {};
+        return Bindings;
     }
 
-  private:
-    UPtr<Parameter> m_Parameter;
+    [[nodiscard]] static auto Record(const Parameter& Params) -> std::expected<RHIComputeCommandList, ErrorMessage> {
+        if (Params.InstanceCount == 0)
+            return std::unexpected(ErrorMessage("Culling pass instance count is zero"));
+
+        RHIComputeCommandList Commands;
+        Commands.Dispatch((std::max(Params.InstanceCount, Params.CommandCount) + 63) / 64);
+        return Commands;
+    }
 };
 
 } // namespace SoulEngine

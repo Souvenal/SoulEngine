@@ -90,9 +90,8 @@ export class Editor {
     auto BeginFrame(ImDrawDataSnapshot& Snapshot) -> void;
 
   public:
-    /// @brief Render-thread entry point: consume the latest UI frame snapshot
-    /// and append its draw pass to the command list. Skips silently until a frame has been published.
-    auto AttachPresentationOverlay(RenderPassList& CmdList, ImDrawDataSnapshot& Snapshot) -> void;
+    /// @brief Attach a valid UI snapshot to the frame's presentation overlay on the Render thread.
+    auto AttachPresentationOverlay(RenderResult& Frame) -> void;
 
   private:
     ImGuiContext*        m_ImGuiContext = nullptr;

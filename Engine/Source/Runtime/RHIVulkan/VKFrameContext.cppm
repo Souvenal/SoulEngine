@@ -16,12 +16,15 @@ namespace SoulEngine {
 /// Named VulkanFrameContext to reserve FrameData for the future game→render thread transfer struct that will
 /// carry draw commands, view state, etc.
 export struct VulkanFrameContext {
-    vk::raii::Semaphore                  PresentComplete                 = nullptr;
+    /// @brief Acquire signals this binary semaphore and the frame's graphics submission waits on it.
+    ///
+    /// `AcuqireNextImage` signal this, and final submit wait for this.
+    vk::raii::Semaphore                  ReadyForRender                  = nullptr;
     Uint64                               SubmissionCompleteTimelineValue = 0;
     vk::raii::CommandPool                Pool                            = nullptr;
     vk::raii::CommandBuffer              PrimaryBuffer                   = nullptr;
     vk::raii::CommandPool                SubPool                         = nullptr;
-    /// @brief Per-frame scratch secondaries for RenderPassList execution.
+    /// @brief Per-frame scratch secondaries for RHIPassGraph execution.
     ///
     /// Allocated each frame in Execute(), freed in next frame's BeginFrame after timeline wait guarantees GPU
     /// has consumed them.

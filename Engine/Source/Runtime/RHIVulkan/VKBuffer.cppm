@@ -168,11 +168,12 @@ export class VulkanBuffer final : public RHIBuffer {
     /// GPU use cannot be later than the destruction frame's own submission).
     ~VulkanBuffer() override;
 
-    /// @brief Flavor-state access: the requested Prop, or nullptr when the buffer is the other
-    /// flavor. The only access path to flavor state.
+    /// @brief Borrows the requested backing read-only if it is the active alternative.
     template <typename T>
-    [[nodiscard]] auto GetProp() const -> const T* {
-        return std::get_if<T>(&m_Prop);
+    [[nodiscard]] auto GetProp() const -> std::optional<std::reference_wrapper<const T>> {
+        if (const auto* Prop = std::get_if<T>(&m_Prop))
+            return std::cref(*Prop);
+        return std::nullopt;
     }
 
     /// @brief Native handle — the backing belt instance buffer for transient slices.

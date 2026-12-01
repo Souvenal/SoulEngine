@@ -8,8 +8,11 @@ Per-frame render graph: passes declare their resource accesses up front, and a s
 A pass's nested aggregate struct — it IS the pass's resource declaration. View-typed fields declare accesses; every other field is passthrough. The Parameter is frozen once the pass is added.
 _Avoid_: separate declare/record callback pairs, per-pass hand-written field lists
 
+**Graph pass node**:
+A pass registered with its parameters, view declarations, and dependency relationships. Compilation prepares surviving nodes for RHI execution.
+
 **View (graph)**:
-A Parameter field type that is the access declaration in one type: role (RHI usage bits) and direction ride the view's type, so the wiring site initializes each field with the resource identity alone and can never reset the declared role (ADR 05).
+A Parameter field declaring a view's role, access direction, and optional stage in its type. The wiring site supplies the resource identity and can select a texture mip range. During compilation the view resolves to an RHI view on demand (ADR 05).
 _Avoid_: parallel declaration lists, restating role/access at the wiring site
 
 **Identity (RGTexture / RGBuffer)**:
@@ -24,8 +27,11 @@ _Avoid_: flattened usage enums that bake resource kind into role values
 The Read/Write axis of an access declaration, in Vulkan's sense. A load-from-existing attachment and a read-modify-writing shader both declare Read | Write.
 _Avoid_: separate read/write view-type pairs where one direction flag suffices
 
-**Stage class**:
-The coarse pipeline class a pass belongs to — Graphics, Compute, RayTracing, Transfer — which together with Usage and Access fixes the state a transition requests, without shader reflection.
+**Stage**:
+The pipeline stages at which a pass accesses a resource through a view. The graph selects the view's explicit mask, the stage implied by its usage, or the pass default, in that order.
+
+**Default stage**:
+The synchronization stage mask selected by the pass category for views without an explicit or usage-derived stage.
 _Avoid_: reflection-derived stage inference at Compile
 
 **Prologue transition**:

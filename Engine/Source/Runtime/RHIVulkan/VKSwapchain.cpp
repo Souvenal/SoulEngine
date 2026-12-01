@@ -12,7 +12,10 @@ import vulkan;
 
 import RHIVulkan.Debug;
 import RHIVulkan.Context;
+import RHIVulkan.FrameContext;
+import RHIVulkan.Types;
 import RHIVulkan.SurfaceProvider;
+import RHIVulkan.Texture;
 import Core;
 import WindowSystem;
 
@@ -22,7 +25,11 @@ auto ResolveSurfaceFormat(std::span<const vk::SurfaceFormatKHR> Formats) -> vk::
     for (auto& Fmt : Formats)
         if (Fmt.format == vk::Format::eB8G8R8A8Unorm && Fmt.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear)
             return Fmt;
-    return Formats[0];
+    // The BackBuffer is exposed as an RHITexture, so its descriptor needs the matching RHIFormat.
+    for (const auto& Format : Formats)
+        if (ToRHIFormat(Format.format) != RHIFormat::Unknown)
+            return Format;
+    return {};
 }
 
 auto ResolvePresentMode(std::span<const vk::PresentModeKHR> Modes) -> vk::PresentModeKHR {
@@ -88,25 +95,69 @@ auto ResolveSwapImageCount(const vk::SurfaceCapabilitiesKHR& Caps) -> uint32_t {
     return Count;
 }
 
+VulkanSwapchain::VulkanSwapchain(VulkanSwapchain&& Other) noexcept {
+    *this = std::move(Other);
+}
+
+auto VulkanSwapchain::operator=(VulkanSwapchain&& Other) noexcept -> VulkanSwapchain& {
+    if (this == &Other)
+        return *this;
+
+    // A published BackBuffer keeps borrowing the swapchain address where it was created.
+    if (m_BackBuffer || Other.m_BackBuffer)
+        std::terminate();
+
+    ReleaseResources();
+    m_Context            = std::exchange(Other.m_Context, nullptr);
+    m_Resources          = std::exchange(Other.m_Resources, Resources{});
+    m_CurrentIndex       = std::exchange(Other.m_CurrentIndex, 0);
+    m_IsRecreationNeeded = std::exchange(Other.m_IsRecreationNeeded, false);
+    return *this;
+}
+
 auto VulkanSwapchain::Create(const VulkanResourceContext& Context) -> std::expected<VulkanSwapchain, ErrorMessage> {
-    VulkanSwapchain Result;
-    Result.m_Context      = &Context;
-    Result.m_Device       = &Context.GetDevice();
-    Result.m_PhysDevice   = &Context.GetPhysicalDevice();
-    Result.m_Surface      = &Context.GetSurface();
-    Result.m_DebugUtils   = &Context.GetDebugUtils();
-    Result.m_ImageTracker = &Context.GetImageTracker();
+    auto NativeResources = CreateResources(Context);
+    if (!NativeResources)
+        return std::unexpected(NativeResources.error());
+
+    VulkanSwapchain Swapchain;
+    Swapchain.m_Context   = &Context;
+    Swapchain.m_Resources = std::move(*NativeResources);
+    return Swapchain;
+}
+
+auto VulkanSwapchain::CreateBackBuffer() -> std::expected<void, ErrorMessage> {
+    if (!m_Context || m_BackBuffer)
+        return std::unexpected(ErrorMessage("BackBuffer creation requires a swapchain without a BackBuffer"));
+
+    const RHITextureDesc Desc{
+        .Usage       = RHITextureUsage::TransferDst | RHITextureUsage::RenderTarget,
+        .MemoryUsage = RHIMemoryUsage::GpuOnly,
+    };
+    auto Texture    = std::make_unique<VulkanTexture>("BackBuffer", Desc, BackBufferTextureProp{std::cref(*this)});
+    auto BackBuffer = RHIRef<RHITexture>::Create();
+    if (auto Published = BackBuffer.Publish(std::move(Texture), RHIRefState::Ready); !Published)
+        return std::unexpected(Published.error().Append("Failed to publish swapchain backbuffer"));
+    m_BackBuffer = std::move(BackBuffer);
+    return {};
+}
+
+auto VulkanSwapchain::CreateResources(const VulkanResourceContext& Context) -> std::expected<Resources, ErrorMessage> {
+    Resources  Result;
+    auto&      Device         = Context.GetDevice();
+    auto&      PhysicalDevice = Context.GetPhysicalDevice();
+    const auto Surface        = *Context.GetSurface();
     // Query surface capabilities
 
-    auto CapsResult = Result.m_PhysDevice->getSurfaceCapabilitiesKHR(*Result.m_Surface);
+    auto CapsResult = PhysicalDevice.getSurfaceCapabilitiesKHR(Surface);
     if (CapsResult.result != vk::Result::eSuccess)
         return std::unexpected(ErrorMessage("Failed to query surface capabilities"));
 
-    auto FormatsResult = Result.m_PhysDevice->getSurfaceFormatsKHR(*Result.m_Surface);
+    auto FormatsResult = PhysicalDevice.getSurfaceFormatsKHR(Surface);
     if (FormatsResult.result != vk::Result::eSuccess)
         return std::unexpected(ErrorMessage("Failed to query surface formats"));
 
-    auto PresentResult = Result.m_PhysDevice->getSurfacePresentModesKHR(*Result.m_Surface);
+    auto PresentResult = PhysicalDevice.getSurfacePresentModesKHR(Surface);
     if (PresentResult.result != vk::Result::eSuccess)
         return std::unexpected(ErrorMessage("Failed to query surface present modes"));
 
@@ -116,12 +167,14 @@ auto VulkanSwapchain::Create(const VulkanResourceContext& Context) -> std::expec
     // Choose surface format and present mode
 
     vk::SurfaceFormatKHR ChosenFormat = ResolveSurfaceFormat(Formats);
-    Result.m_Format                   = ChosenFormat;
-    vk::PresentModeKHR PresentMode    = ResolvePresentMode(PresentModes);
+    if (ChosenFormat.format == vk::Format::eUndefined)
+        return std::unexpected(ErrorMessage("Surface has no swapchain format representable by RHI"));
+    Result.Format                  = ChosenFormat;
+    vk::PresentModeKHR PresentMode = ResolvePresentMode(PresentModes);
     LogInfo("Swapchain PresentMode: {}", vk::to_string(PresentMode));
     // Resolve extent
 
-    Result.m_Extent = ResolveExtent(Context.GetSurfaceProvider(), Caps);
+    Result.Extent = ResolveExtent(Context.GetSurfaceProvider(), Caps);
     // Resolve image count
 
     uint32_t ImageCount = ResolveSwapImageCount(Caps);
@@ -130,8 +183,8 @@ auto VulkanSwapchain::Create(const VulkanResourceContext& Context) -> std::expec
             vk::to_string(ChosenFormat.format),
             vk::to_string(ChosenFormat.colorSpace),
             vk::to_string(PresentMode),
-            Result.m_Extent.width,
-            Result.m_Extent.height,
+            Result.Extent.width,
+            Result.Extent.height,
             ImageCount);
 
     const auto RequiredUsage = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eColorAttachment;
@@ -141,17 +194,14 @@ auto VulkanSwapchain::Create(const VulkanResourceContext& Context) -> std::expec
     // Create swapchain
 
     vk::SwapchainCreateInfoKHR SwapchainCI{
-        .surface          = *Result.m_Surface,
+        .surface          = Surface,
         .minImageCount    = ImageCount,
         .imageFormat      = ChosenFormat.format,
         .imageColorSpace  = ChosenFormat.colorSpace,
-        .imageExtent      = Result.m_Extent,
+        .imageExtent      = Result.Extent,
         // specifies the number of layers each image consists of, always 1 unless developing for stereoscopic
         // 3D applications.
         .imageArrayLayers = 1,
-        // The engine renders to its own color RT and blits that output to swapchain; render passes must not
-        // use swapchain images directly. Presentation overlays are the exception: they load the blitted image
-        // and render UI directly before presentation.
         .imageUsage       = RequiredUsage,
         // eExclusive means that an image is owned by one queue family at a time, and ownership must be
         // explicitly transferred before using the image in another queue family.
@@ -176,37 +226,28 @@ auto VulkanSwapchain::Create(const VulkanResourceContext& Context) -> std::expec
         .oldSwapchain     = nullptr,
     };
 
-    auto [Res, SC] = Result.m_Device->createSwapchainKHR(SwapchainCI);
+    auto [Res, SC] = Device.createSwapchainKHR(SwapchainCI);
     if (Res != vk::Result::eSuccess)
         return std::unexpected(ErrorMessage(Format("Failed to create swapchain: {}", vk::to_string(Res))));
-    Result.m_Swapchain = std::move(SC);
-    Context.GetDebugUtils().SetObjectName(*Result.m_Swapchain, "Internal/Swapchain");
+    Result.Handle = std::move(SC);
+    Context.GetDebugUtils().SetObjectName(*Result.Handle, "Internal/Swapchain");
     // Retrieve swapchain images
 
-    auto ImagesResult = Result.m_Swapchain.getImages();
+    auto ImagesResult = Result.Handle.getImages();
     if (ImagesResult.result != vk::Result::eSuccess)
         return std::unexpected(
             ErrorMessage(Format("Failed to retrieve swapchain images: {}", vk::to_string(ImagesResult.result))));
-    Result.m_Images = std::move(ImagesResult.value);
-    for (Uint32 Index = 0; Index < Result.m_Images.size(); ++Index) {
-        Context.GetDebugUtils().SetObjectName(Result.m_Images[Index], Format("Internal/Image/Swapchain{}", Index));
-        Result.m_ImageTracker->Seed(Result.m_Images[Index],
-                                    1,
-                                    SwapchainCI.imageArrayLayers,
-                                    VulkanImageState{
-                                        // The first time a swapchain image is used in a frame, is when the
-                                        // scene color blits to the swapchain. So we declare swapchain images
-                                        // as in tranfer stage.
-                                        .stage = vk::PipelineStageFlagBits2::eTransfer,
-                                    });
-    }
+    Result.Images = std::move(ImagesResult.value);
+    for (Uint32 Index = 0; Index < Result.Images.size(); ++Index)
+        Context.GetDebugUtils().SetObjectName(Result.Images[Index], Format("Internal/Image/Swapchain{}", Index));
 
-    Result.m_ImageViews.reserve(Result.m_Images.size());
-    for (const auto Image : Result.m_Images) {
+    Result.ImageViews.reserve(Result.Images.size());
+    Result.ImageViewIds.reserve(Result.Images.size());
+    for (const auto Image : Result.Images) {
         vk::ImageViewCreateInfo ImageViewCI{
             .image    = Image,
             .viewType = vk::ImageViewType::e2D,
-            .format   = Result.m_Format.format,
+            .format   = Result.Format.format,
             .subresourceRange =
                 {
                     .aspectMask     = vk::ImageAspectFlagBits::eColor,
@@ -216,107 +257,159 @@ auto VulkanSwapchain::Create(const VulkanResourceContext& Context) -> std::expec
                     .layerCount     = 1,
                 },
         };
-        auto ViewResult = Result.m_Device->createImageView(ImageViewCI);
+        auto ViewResult = Device.createImageView(ImageViewCI);
         if (ViewResult.result != vk::Result::eSuccess)
             return std::unexpected(
                 ErrorMessage(Format("Failed to create swapchain image view: {}", vk::to_string(ViewResult.result))));
         Context.GetDebugUtils().SetObjectName(*ViewResult.value,
-                                              Format("Internal/ImageView/Swapchain{}", Result.m_ImageViews.size()));
-        Result.m_ImageViews.emplace_back(std::move(ViewResult.value));
+                                              Format("Internal/ImageView/Swapchain{}", Result.ImageViews.size()));
+        Result.ImageViews.emplace_back(std::move(ViewResult.value));
+        Result.ImageViewIds.push_back(AllocateVulkanObjectId());
     }
 
-    // Create render-complete binary semaphores (one per swapchain image)
-    Result.m_RenderComplete.reserve(Result.m_Images.size());
-    for (std::size_t i = 0; i < Result.m_Images.size(); ++i) {
-        auto SemRes = Result.m_Device->createSemaphore({});
+    // Acquiring the same image again and waiting on ReadyForRender makes its present wait semaphore reusable.
+    Result.ReadyForPresent.reserve(Result.Images.size());
+    for (std::size_t i = 0; i < Result.Images.size(); ++i) {
+        auto SemRes = Device.createSemaphore({});
         if (SemRes.result != vk::Result::eSuccess)
-            return std::unexpected(ErrorMessage("Failed to create render-complete semaphore"));
+            return std::unexpected(ErrorMessage("Failed to create ready-for-present semaphore"));
         Context.GetDebugUtils().SetObjectName(*SemRes.value,
-                                              Format("Internal/Semaphore/RenderComplete/Swapchain{}", i));
-        Result.m_RenderComplete.emplace_back(std::move(SemRes.value));
+                                              Format("Internal/Semaphore/ReadyForPresent/Swapchain{}", i));
+        Result.ReadyForPresent.emplace_back(std::move(SemRes.value));
     }
+
+    // Register image state once all per-image resources have been created.
+    for (const auto Image : Result.Images)
+        Context.GetImageTracker().Seed(Image,
+                                       1,
+                                       SwapchainCI.imageArrayLayers,
+                                       VulkanImageState{
+                                           // Seed the initial state for the usual transfer blit.
+                                           .stage = vk::PipelineStageFlagBits2::eTransfer,
+                                       });
 
     LogInfo("VulkanSwapchain created: {}x{}, format={}, images={}",
-            Result.m_Extent.width,
-            Result.m_Extent.height,
-            vk::to_string(Result.m_Format.format),
-            static_cast<uint32_t>(Result.m_Images.size()));
+            Result.Extent.width,
+            Result.Extent.height,
+            vk::to_string(Result.Format.format),
+            static_cast<uint32_t>(Result.Images.size()));
 
     return Result;
 }
 
+auto VulkanSwapchain::ReleaseResources() -> void {
+    for (const auto Image : m_Resources.Images)
+        m_Context->GetImageTracker().Forget(Image);
+
+    // Clear the views before replacing their parent swapchain handle.
+    m_Resources.ImageViews.clear();
+    m_Resources.ReadyForPresent.clear();
+    m_Resources.ImageViewIds.clear();
+    m_Resources.Images.clear();
+    m_Resources.Handle.clear();
+}
+
 auto VulkanSwapchain::Cleanup() -> void {
-    m_ImageViews.clear();
-    m_Images.clear();
-    m_RenderComplete.clear();
-    m_Swapchain    = nullptr;
-    m_CurrentIndex = 0;
+    ReleaseResources();
+    m_BackBuffer         = {};
+    m_IsRecreationNeeded = false;
+    m_Context            = nullptr;
 }
 
 auto VulkanSwapchain::Recreate() -> std::expected<void, ErrorMessage> {
-    m_Device->waitIdle();
-    Cleanup();
-    auto NewSc = Create(*m_Context);
-    if (!NewSc)
-        return std::unexpected(NewSc.error());
-    *this = std::move(*NewSc);
+    if (const auto Result = m_Context->GetDevice().waitIdle(); Result != vk::Result::eSuccess)
+        return std::unexpected(ErrorMessage(Format("Swapchain recreation wait failed: {}", vk::to_string(Result))));
+
+    // Keep the last extent and format readable while the RHI thread replaces the native resources.
+    ReleaseResources();
+    auto NativeResources = CreateResources(*m_Context);
+    if (!NativeResources)
+        return std::unexpected(NativeResources.error().Append("Swapchain recreation failed"));
+    {
+        std::unique_lock Lock(m_SurfacePropertiesMutex);
+        m_Resources = std::move(*NativeResources);
+    }
+
+    m_IsRecreationNeeded = false;
     return {};
 }
 
-auto VulkanSwapchain::AcquireNextImage(vk::Semaphore PresentCompleteSema) -> vk::Result {
-    // Note: the image index value is return immediatedly, but,
-    //       the `signal semaphore` event is gpu aync.
-    //       The guarantee is that once the image is used up for presentation,
-    //       the chosen semaphore will be signaled.
-    auto [Res, Index] = m_Swapchain.acquireNextImage(std::numeric_limits<Uint64>::max(), PresentCompleteSema, nullptr);
+auto VulkanSwapchain::AcquireNextImage(const VulkanFrameContext& Frame) -> std::expected<void, ErrorMessage> {
+    if (m_IsRecreationNeeded) {
+        if (auto Result = Recreate(); !Result)
+            return std::unexpected(Result.error());
+    }
 
-    if (Res == vk::Result::eSuccess || Res == vk::Result::eSuboptimalKHR)
-        m_CurrentIndex = Index;
+    // An out-of-date acquire leaves the semaphore unsignaled, so retry with the same frame slot.
+    const auto ReadyForRender = *Frame.ReadyForRender;
+    const auto Timeout        = std::numeric_limits<Uint64>::max();
+    auto       Acquired       = m_Resources.Handle.acquireNextImage(Timeout, ReadyForRender, nullptr);
+    while (Acquired.result == vk::Result::eErrorOutOfDateKHR) {
+        if (auto Recreated = Recreate(); !Recreated)
+            return std::unexpected(Recreated.error().Append("AcquireNextImage reported an out-of-date swapchain"));
+        Acquired = m_Resources.Handle.acquireNextImage(Timeout, ReadyForRender, nullptr);
+    }
+    const auto [Result, Index] = Acquired;
+    if (Result != vk::Result::eSuccess && Result != vk::Result::eSuboptimalKHR)
+        return std::unexpected(ErrorMessage(Format("AcquireNextImage failed: {}", vk::to_string(Result))));
 
-    return Res;
+    // A suboptimal acquire still provides a usable image. Submit and present it before rebuilding.
+    m_IsRecreationNeeded = Result == vk::Result::eSuboptimalKHR;
+    m_CurrentIndex       = Index;
+    return {};
 }
 
-auto VulkanSwapchain::Present(vk::raii::Queue& PresentQueue) -> vk::Result {
-    uint32_t           ImageIndex = GetCurrentIndex();
-    vk::SwapchainKHR   RawSC      = *m_Swapchain;
-    vk::Semaphore      RenderDone = *m_RenderComplete[ImageIndex];
-    vk::PresentInfoKHR PresentInfo{
+auto VulkanSwapchain::Present(vk::raii::Queue& PresentQueue) -> std::expected<void, ErrorMessage> {
+    const vk::SwapchainKHR   Swapchain       = *m_Resources.Handle;
+    const vk::Semaphore      ReadyForPresent = GetCurrentReadyForPresentSemaphore();
+    const vk::PresentInfoKHR PresentInfo{
         .waitSemaphoreCount = 1,
-        .pWaitSemaphores    = &RenderDone,
+        .pWaitSemaphores    = &ReadyForPresent,
         .swapchainCount     = 1,
-        .pSwapchains        = &RawSC,
+        .pSwapchains        = &Swapchain,
         .pImageIndices      = &m_CurrentIndex,
     };
 
-    return PresentQueue.presentKHR(PresentInfo);
+    const auto Result = PresentQueue.presentKHR(PresentInfo);
+    if (Result == vk::Result::eErrorOutOfDateKHR || Result == vk::Result::eSuboptimalKHR)
+        m_IsRecreationNeeded = true;
+    else if (Result != vk::Result::eSuccess)
+        return std::unexpected(ErrorMessage(Format("Present failed: {}", vk::to_string(Result))));
+    return {};
 }
 
-auto VulkanSwapchain::GetExtent() const -> vk::Extent2D {
-    return m_Extent;
+auto VulkanSwapchain::GetBackBuffer() const -> RHIRef<RHITexture> {
+    return m_BackBuffer;
 }
 
-auto VulkanSwapchain::GetFormat() const -> vk::SurfaceFormatKHR {
-    return m_Format;
+auto VulkanSwapchain::GetExtent() const noexcept -> vk::Extent2D {
+    std::shared_lock Lock(m_SurfacePropertiesMutex);
+    return m_Resources.Extent;
 }
 
-auto VulkanSwapchain::GetCurrentIndex() const -> uint32_t {
-    return m_CurrentIndex;
+auto VulkanSwapchain::GetFormat() const noexcept -> vk::SurfaceFormatKHR {
+    std::shared_lock Lock(m_SurfacePropertiesMutex);
+    return m_Resources.Format;
 }
 
 auto VulkanSwapchain::GetImageCount() const -> uint32_t {
-    return static_cast<uint32_t>(m_Images.size());
+    return static_cast<uint32_t>(m_Resources.Images.size());
 }
 
-auto VulkanSwapchain::GetImage(uint32_t Index) const -> vk::Image {
-    return (Index < m_Images.size()) ? m_Images[Index] : vk::Image{};
+auto VulkanSwapchain::GetCurrentImage() const -> vk::Image {
+    return m_Resources.Images[m_CurrentIndex];
 }
 
 auto VulkanSwapchain::GetCurrentImageView() const -> vk::ImageView {
-    return (m_CurrentIndex < m_ImageViews.size()) ? *m_ImageViews[m_CurrentIndex] : vk::ImageView{};
+    return *m_Resources.ImageViews[m_CurrentIndex];
 }
 
-auto VulkanSwapchain::GetCurrentRenderCompleteSemaphore() const -> vk::Semaphore {
-    return *m_RenderComplete[m_CurrentIndex];
+auto VulkanSwapchain::GetCurrentImageViewId() const -> VulkanObjectId {
+    return m_Resources.ImageViewIds[m_CurrentIndex];
+}
+
+auto VulkanSwapchain::GetCurrentReadyForPresentSemaphore() const -> vk::Semaphore {
+    return *m_Resources.ReadyForPresent[m_CurrentIndex];
 }
 
 } // namespace SoulEngine

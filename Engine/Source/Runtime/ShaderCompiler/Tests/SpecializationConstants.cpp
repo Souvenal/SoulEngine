@@ -43,15 +43,14 @@ TEST_F(SpecializationConstantTest, ReflectionEntries) {
     ASSERT_TRUE(Result.has_value()) << Result.error().ToString();
 
     const auto& Constants = Result->Reflection.SpecializationConstants;
-    ASSERT_EQ(Constants.size(), 3UL);
+    ASSERT_EQ(Constants.size(), 12UL);
 
-    const auto FindByName = [&Constants](StringView Name) {
-        return std::ranges::find_if(Constants,
-                                    [Name](const ShaderSpecializationConstant& C) { return C.Name == Name; });
+    const auto FindByPath = [&Constants](StringView ParameterPath) {
+        return std::ranges::find(Constants, ParameterPath, &ShaderSpecializationConstant::ParameterPath);
     };
 
     // bool constant: integer-channel default reads back as 0/1.
-    const auto BoolIt = FindByName("kIsInputEnvironmentMap");
+    const auto BoolIt = FindByPath("kIsInputEnvironmentMap");
     ASSERT_NE(BoolIt, Constants.end());
     EXPECT_EQ(BoolIt->ConstantId, 0U);
     EXPECT_EQ(BoolIt->ScalarType, ShaderScalarType::Bool);
@@ -59,7 +58,7 @@ TEST_F(SpecializationConstantTest, ReflectionEntries) {
     EXPECT_EQ(*BoolIt->DefaultValue, 1);
 
     // int constant: default available through the Slang integer channel.
-    const auto IntIt = FindByName("kSeedValue");
+    const auto IntIt = FindByPath("kSeedValue");
     ASSERT_NE(IntIt, Constants.end());
     EXPECT_EQ(IntIt->ConstantId, 1U);
     EXPECT_EQ(IntIt->ScalarType, ShaderScalarType::Int32);
@@ -67,11 +66,30 @@ TEST_F(SpecializationConstantTest, ReflectionEntries) {
     EXPECT_EQ(*IntIt->DefaultValue, 7);
 
     // float constant: the Slang API exposes no float default getter, so the reflected default stays unknown.
-    const auto FloatIt = FindByName("kScale");
+    const auto FloatIt = FindByPath("kScale");
     ASSERT_NE(FloatIt, Constants.end());
     EXPECT_EQ(FloatIt->ConstantId, 2U);
     EXPECT_EQ(FloatIt->ScalarType, ShaderScalarType::Float32);
     EXPECT_FALSE(FloatIt->DefaultValue.has_value());
+
+    const std::array ExpectedTypes{
+        std::pair{"kInt8", ShaderScalarType::Int8},
+        std::pair{"kUint8", ShaderScalarType::Uint8},
+        std::pair{"kInt16", ShaderScalarType::Int16},
+        std::pair{"kUint16", ShaderScalarType::Uint16},
+        std::pair{"kUint32", ShaderScalarType::Uint32},
+        std::pair{"kInt64", ShaderScalarType::Int64},
+        std::pair{"kUint64", ShaderScalarType::Uint64},
+        std::pair{"kFloat16", ShaderScalarType::Float16},
+        std::pair{"kFloat64", ShaderScalarType::Float64},
+    };
+    for (size_t Index = 0; Index < ExpectedTypes.size(); ++Index) {
+        const auto& [Name, Type] = ExpectedTypes[Index];
+        const auto It            = FindByPath(Name);
+        ASSERT_NE(It, Constants.end()) << Name;
+        EXPECT_EQ(It->ConstantId, Index + 3) << Name;
+        EXPECT_EQ(It->ScalarType, Type) << Name;
+    }
 }
 // SPIR-V spec-constant emission
 
@@ -84,7 +102,7 @@ TEST_F(SpecializationConstantTest, SpirvEmitsSpecConstants) {
     EXPECT_EQ(Code[0], 0x07230203UL);
 
     // Slang may emit OpSpecConstantTrue (48) / OpSpecConstantFalse (49) or OpSpecConstant (50); all carry the
-    // SpecId decoration (decoration 1) via OpDecorate (71). The fixture declares three used constants.
+    // SpecId decoration (decoration 1) via OpDecorate (71). The fixture uses every declared constant.
     constexpr std::array<Uint32, 3> SpecConstantOpcodes{48U, 49U, 50U};
     Uint32                          SpecConstantCount = 0;
     Uint32                          SpecIdDecorations = 0;
@@ -99,6 +117,6 @@ TEST_F(SpecializationConstantTest, SpirvEmitsSpecConstants) {
             break; // Defensive: malformed stream would loop forever.
         Index += WordCount;
     }
-    EXPECT_EQ(SpecConstantCount, 3U);
-    EXPECT_EQ(SpecIdDecorations, 3U);
+    EXPECT_EQ(SpecConstantCount, 12U);
+    EXPECT_EQ(SpecIdDecorations, 12U);
 }

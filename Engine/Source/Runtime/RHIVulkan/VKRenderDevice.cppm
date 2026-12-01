@@ -15,7 +15,7 @@ module;
 
 export module RHIVulkan.RenderDevice;
 
-import RHI; // RenderPassList and RHI command types.
+import RHI; // RHIPassGraph and RHI command types.
 import TaskGraph;
 import vulkan;
 import std;
@@ -31,9 +31,7 @@ import RHIVulkan.Staging;
 import RHIVulkan.FrameContext;
 import RHIVulkan.Capability;
 import RHIVulkan.Descriptor;
-import RHIVulkan.ShaderBindingSet;
 import RHIVulkan.Pipeline;
-import RHIVulkan.RayTracingPipeline;
 import RHIVulkan.AccelerationStructure;
 import RHIVulkan.Sampler;
 import RHIVulkan.Texture;
@@ -58,6 +56,8 @@ export class VulkanRenderDevice final : public RHIRenderDevice {
     [[nodiscard]] auto GetBackendType() const -> RHIBackendType override {
         return RHIBackendType::Vulkan;
     }
+    [[nodiscard]] auto GetBackBuffer() const -> RHIRef<RHITexture> override;
+
     // Frame lifecycle — private
 
     [[nodiscard]] auto BeginFrame() -> std::expected<void, ErrorMessage> override;
@@ -121,9 +121,6 @@ export class VulkanRenderDevice final : public RHIRenderDevice {
         -> std::expected<void, ErrorMessage> override {
         return m_TextureManager.Upload(std::move(Texture), Data);
     }
-
-    [[nodiscard]] auto CreateShaderBindingSet(StringView Name, const RHIShaderBindingSetDesc& Desc)
-        -> std::expected<RHIRef<RHIShaderBindingSet>, ErrorMessage> override;
 
     [[nodiscard]] auto CreateGraphicsPipeline(StringView Name, const RHIGraphicsPipelineDesc& Desc)
         -> std::expected<RHIRef<RHIGraphicsPipeline>, ErrorMessage> override;
@@ -204,8 +201,8 @@ export class VulkanRenderDevice final : public RHIRenderDevice {
             return std::unexpected(Result.error());
         return Resource;
     }
-    [[nodiscard]] auto RecordImGuiPresentationOverlay(vk::raii::CommandBuffer&              Buf,
-                                                      const RHIImGuiPresentationOverlayCmd& Overlay)
+    [[nodiscard]] auto RecordImGuiPresentationOverlay(vk::raii::CommandBuffer&           Buf,
+                                                      const RHIImGuiPresentationOverlay& Overlay)
         -> std::expected<void, ErrorMessage>;
 
     /// @brief Materialize one pass's prologue barriers into the primary command buffer.
@@ -237,7 +234,7 @@ export class VulkanRenderDevice final : public RHIRenderDevice {
 
     // VulkanSwapchain & sync
 
-    VulkanSwapchain             m_Swapchain;
+    VulkanSwapchain             m_Swapchain         = {};
     UPtr<VulkanResourceContext> m_ResourceContext   = nullptr;
     VulkanDescriptorManager     m_DescriptorManager = {};
 

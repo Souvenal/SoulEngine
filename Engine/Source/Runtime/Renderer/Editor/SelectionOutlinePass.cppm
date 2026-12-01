@@ -23,27 +23,31 @@ static_assert(sizeof(SelectionOutlinePushConstants) == 8);
 ///
 /// The class IS the graph's TPass. SceneColor is the only legal fused RMW — a loadOp=Load color attachment
 /// declared as Read|Write access on the view. Present is the explicit BlitToSwapchainPass downstream.
-export class SelectionOutlinePass final : public IRHIGraphicsPass {
+export class SelectionOutlinePass {
   public:
-    static constexpr StringView Name = "SelectionOutlinePass";
-    [[nodiscard]] auto          GetName() const noexcept -> StringView override {
-        return Name;
-    }
+    static constexpr StringView  Name = "SelectionOutlinePass";
+    static constexpr RHIPassType Type = RHIPassType::Graphics;
 
-    /// Static pipeline descriptor for PipelineRegistry::Register<SelectionOutlinePass>().
+    /// @brief Describes the pipeline built asynchronously on the first required use.
     [[nodiscard]] static auto BuildPipelineRequest() -> GraphicsPipelineRequest {
         const auto ShaderPath = EnginePaths::Get().EngineShadersDirPath() / "Editor" / "SelectionOutline.slang";
         return GraphicsPipelineRequest{
-            .VertEntry        = {.SourcePath = ShaderPath, .EntryPoint = "vertMain"},
-            .FragEntry        = {.SourcePath = ShaderPath, .EntryPoint = "fragMain"},
-            .ColorAttachments = {{.Format = RHIFormat::B8G8R8A8_UNORM,
-                                  .Blend  = {.BlendEnable         = true,
-                                             .SrcColorBlendFactor = RHIBlendFactor::SrcAlpha,
-                                             .DstColorBlendFactor = RHIBlendFactor::OneMinusSrcAlpha,
-                                             .ColorBlendOp        = RHIBlendOp::Add,
-                                             .SrcAlphaBlendFactor = RHIBlendFactor::One,
-                                             .DstAlphaBlendFactor = RHIBlendFactor::Zero,
-                                             .AlphaBlendOp        = RHIBlendOp::Add}}},
+            .Shader =
+                {
+                    .Vertex   = {.SourcePath = ShaderPath, .EntryPoint = "vertMain"},
+                    .Fragment = {.SourcePath = ShaderPath, .EntryPoint = "fragMain"},
+                },
+            .State =
+                {
+                    .ColorAttachments = {{.Format = RHIFormat::B8G8R8A8_UNORM,
+                                          .Blend  = {.BlendEnable         = true,
+                                                     .SrcColorBlendFactor = RHIBlendFactor::SrcAlpha,
+                                                     .DstColorBlendFactor = RHIBlendFactor::OneMinusSrcAlpha,
+                                                     .ColorBlendOp        = RHIBlendOp::Add,
+                                                     .SrcAlphaBlendFactor = RHIBlendFactor::One,
+                                                     .DstAlphaBlendFactor = RHIBlendFactor::Zero,
+                                                     .AlphaBlendOp        = RHIBlendOp::Add}}},
+                },
         };
     }
 
@@ -56,49 +60,42 @@ export class SelectionOutlinePass final : public IRHIGraphicsPass {
         Float32                                                                          ViewportHeight = 0.0f;
     };
 
-    SelectionOutlinePass(UPtr<Parameter> In) : m_Parameter(std::move(In)) {}
-
-    [[nodiscard]] auto Record() -> std::expected<void, ErrorMessage> override {
-        m_Commands.clear();
-        m_Attachments = {};
-
-        if (!m_Parameter->SceneColor.Resolved || !m_Parameter->Mask.Resolved || !m_Parameter->LinearSampler)
-            return std::unexpected(ErrorMessage("Selection outline pass resources are not ready"));
-
-        m_Attachments = RHIGraphicsAttachments{
+    [[nodiscard]] static auto BuildAttachments(const Parameter& Params) -> RHIGraphicsAttachments {
+        return RHIGraphicsAttachments{
             .ColorAttachments =
                 {
-                    {.View       = m_Parameter->SceneColor.ResolvedView(),
+                    {.View       = Params.SceneColor.ResolvedView(),
                      .ClearValue = std::array<Float32, 4>{0.0f, 0.0f, 0.0f, 0.0f},
                      .Clear      = false},
                 },
         };
-        SetViewport(0.0f,
-                    0.0f,
-                    static_cast<Float32>(m_Parameter->SceneColor.Resolved->GetWidth()),
-                    static_cast<Float32>(m_Parameter->SceneColor.Resolved->GetHeight()));
-        SetScissorRect(
-            0, 0, m_Parameter->SceneColor.Resolved->GetWidth(), m_Parameter->SceneColor.Resolved->GetHeight());
-
-        if (auto R = BindResources(std::array{
-                RHIShaderBindingRequest{"g_outline.maskTexture", m_Parameter->Mask.ResolvedView()},
-                RHIShaderBindingRequest{"g_outline.sampler", RHISamplerView{.Sampler = m_Parameter->LinearSampler}},
-            });
-            !R)
-            return std::unexpected(R.error());
-        if (auto R = PushConstants(0,
-                                   SelectionOutlinePushConstants{
-                                       .ViewportWidth  = m_Parameter->ViewportWidth,
-                                       .ViewportHeight = m_Parameter->ViewportHeight,
-                                   });
-            !R)
-            return std::unexpected(R.error());
-        Draw();
-        return {};
     }
 
-  private:
-    UPtr<Parameter> m_Parameter;
+    [[nodiscard]] static auto BuildBindings(const Parameter& Params) -> RHIShaderBindings {
+        RHIShaderBindings Bindings;
+        Bindings.SetTexture("g_outline.maskTexture", Params.Mask.ResolvedView());
+        Bindings.SetSampler("g_outline.sampler", RHISamplerView{.Sampler = Params.LinearSampler});
+        Bindings.AddPushConstants("push",
+                                  SelectionOutlinePushConstants{
+                                      .ViewportWidth  = Params.ViewportWidth,
+                                      .ViewportHeight = Params.ViewportHeight,
+                                  });
+        return Bindings;
+    }
+
+    [[nodiscard]] static auto Record(const Parameter& Params) -> std::expected<RHIGraphicsCommandList, ErrorMessage> {
+        const auto  TargetView = Params.SceneColor.ResolvedView();
+        const auto* Target     = TargetView.Texture.TryGet();
+        if (!Target)
+            return std::unexpected(ErrorMessage("Selection outline pass target is not ready"));
+
+        RHIGraphicsCommandList Commands;
+        Commands.SetViewport(
+            0.0f, 0.0f, static_cast<Float32>(Target->GetWidth()), static_cast<Float32>(Target->GetHeight()));
+        Commands.SetScissorRect(0, 0, Target->GetWidth(), Target->GetHeight());
+        Commands.Draw();
+        return Commands;
+    }
 };
 
 } // namespace SoulEngine

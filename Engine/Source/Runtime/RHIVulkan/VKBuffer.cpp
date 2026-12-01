@@ -138,19 +138,22 @@ VulkanBuffer::VulkanBuffer(String Name, const RHIBufferDesc& Desc, TransientBuff
 }
 
 VulkanBuffer::~VulkanBuffer() {
-    if (const auto* Prop = GetProp<PersistentBufferProp>(); Prop && Prop->Allocation)
-        Prop->DeferredQueue->Enqueue(Prop->Buffer, Prop->Allocation);
+    if (const auto Backing = GetProp<PersistentBufferProp>()) {
+        const auto& Prop = Backing->get();
+        if (Prop.Allocation)
+            Prop.DeferredQueue->Enqueue(Prop.Buffer, Prop.Allocation);
+    }
 }
 
 auto VulkanBuffer::GetVkBuffer() const -> vk::Buffer {
-    if (const auto* Prop = GetProp<TransientBufferProp>())
-        return Prop->Allocation.Buffer;
+    if (const auto Prop = GetProp<TransientBufferProp>())
+        return Prop->get().Allocation.Buffer;
     return std::get<PersistentBufferProp>(m_Prop).Buffer;
 }
 
 auto VulkanBuffer::GetDeviceAddress() const noexcept -> Uint64 {
-    if (const auto* Prop = GetProp<PersistentBufferProp>())
-        return static_cast<Uint64>(Prop->DeviceAddress);
+    if (const auto Prop = GetProp<PersistentBufferProp>())
+        return static_cast<Uint64>(Prop->get().DeviceAddress);
     return 0;
 }
 
@@ -234,31 +237,33 @@ auto VulkanBufferManager::Tick(Uint64 FrameBeginTimelineValue) -> void {
 }
 
 auto VulkanBufferManager::UploadTransientBuffer(VulkanBuffer& Buffer, std::span<const std::byte> Data) -> void {
-    const auto* Prop = Buffer.GetProp<TransientBufferProp>();
-    if (!Prop) {
+    const auto Backing = Buffer.GetProp<TransientBufferProp>();
+    if (!Backing) {
         LogWarning("UploadBuffer: buffer '{}' has no transient state", Buffer.GetName());
         return;
     }
+    const auto&  Prop       = Backing->get();
     const bool   IsUniform  = magic_enum::enum_flags_test(Buffer.GetUsage(), RHIBufferUsage::Constant);
     const Uint32 Generation = IsUniform ? m_UniformBelt.GetGeneration() : m_StorageBelt.GetGeneration();
-    if (Prop->CreationGeneration != Generation) {
+    if (Prop.CreationGeneration != Generation) {
         LogWarning("UploadBuffer: transient buffer '{}' belongs to a previous belt generation — "
                    "the upload is dropped",
                    Buffer.GetName());
         return;
     }
-    std::memcpy(Prop->Allocation.MappedData, Data.data(), Data.size());
+    std::memcpy(Prop.Allocation.MappedData, Data.data(), Data.size());
 }
 
 auto VulkanBufferManager::UploadPersistentBuffer(VulkanBuffer& Buffer, std::span<const std::byte> Data) -> void {
-    const auto* Prop = Buffer.GetProp<PersistentBufferProp>();
-    if (!Prop) {
+    const auto Backing = Buffer.GetProp<PersistentBufferProp>();
+    if (!Backing) {
         LogWarning("UploadBuffer: buffer '{}' has no persistent state", Buffer.GetName());
         return;
     }
     // Host-visible flavor: memory copies stay on the RHI thread; no staging, no frame-start batch entry.
     if (Buffer.GetMemoryUsage() == RHIMemoryUsage::CpuToGpu) {
-        if (vmaCopyMemoryToAllocation(Prop->Allocator, Data.data(), Prop->Allocation, 0, Data.size()) != VK_SUCCESS)
+        const auto& Prop = Backing->get();
+        if (vmaCopyMemoryToAllocation(Prop.Allocator, Data.data(), Prop.Allocation, 0, Data.size()) != VK_SUCCESS)
             LogWarning("UploadBuffer: host write failed for '{}'", Buffer.GetName());
         return;
     }

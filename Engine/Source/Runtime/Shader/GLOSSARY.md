@@ -12,10 +12,13 @@ _Avoid_: RHIStage (a deleted 3-value subset), SlangStage (backend-native, mapped
 Compiled artifact for one graphics pipeline shader combination: one linked SPIR-V blob, the vertex/fragment entry-point names inside it, and the linked pipeline-level reflection.
 
 **Reflection**:
-Normalized pipeline reflection data — bindings, push constants, vertex inputs, specialization constants — owned by value by the GraphicsProgram.
+Normalized pipeline reflection data — binding sets, push constants, vertex inputs, specialization constants — owned by value by the compiled shader program.
+
+**Binding set**:
+A populated descriptor set in reflection, identified by its set index. Its resource bindings are ordered by binding index.
 
 **Binding**:
-Reflected shader-visible resource binding (parameter path, set, binding, type, array count). The parameter path is the stable host-side lookup key within one pipeline layout.
+Reflected shader-visible resource binding (parameter path, binding index within its set, type, array count). The parameter path is the stable host-side lookup key within one pipeline layout.
 
 **Shader binding name**:
 Canonical host-side name of one reflected binding within one linked pipeline layout — currently the binding's parameter path. Never conflate it with an asset name, an asset cache key, or a backend descriptor object name.
@@ -27,14 +30,17 @@ Minimal resource categories (ConstantBuffer, StorageBuffer, Texture, Sampler, Ac
 **BindingAccess**:
 Reflected shader-declared access direction of a binding (Read / ReadWrite), sourced from the shader's own declaration and independent of ResourceType.
 
+**Shader variant**:
+A shader entry compiled with a set of source defines. In a linked Slang program the selected entries share one set of defines, and each define has one value.
+
 **SpecializationConstant**:
-Reflected specialization constant (name, constant id, scalar type, optional default). Host-provided values are fixed at pipeline creation and become part of the pipeline identity; omitted constants keep their shader-declared defaults.
+Reflected specialization constant (parameter path, constant id, scalar type, optional default). Host-provided values are fixed at pipeline creation and become part of the pipeline identity; omitted constants keep their shader-declared defaults.
 
 **ScalarType / ValueType**:
 Minimal reflected scalar vocabulary (Float32, Int32, Uint32, Bool) and the scalar/vector/matrix shape built from it.
 
-**PushConstantRange**:
-Reflected push-constant byte range (offset, size).
+**PushConstant**:
+Reflected push-constant parameter block (parameter path, byte offset, byte size).
 
 **VertexInputAttribute**:
 Reflected vertex attribute requirement (semantic, location, value type) — what the shader consumes, not how CPU-side vertex buffers feed it.

@@ -3,16 +3,15 @@
 ///         last-writer ordering, side-effect pruning, pipeline pruning,
 ///         transient realization, and the single-call Compile contract.
 ///
-/// Mock passes are always typed: a local struct with `Name`, a nested `Parameter` whose view-typed fields ARE
-/// the resource declaration, and a constructor taking the Parameter (the pipeline-side tests live in
-/// PipelineRegistry.cpp). Non-pipeline mocks omit `BuildPipelineRequest`, so they never touch the
-/// PipelineRegistry or the TaskGraph.
+/// Each mock declares its category and its resource accesses through the view fields of its Parameter.
+/// Transfer command lists let the mocks exercise graph orchestration without a pipeline.
 
 #include <entt/entt.hpp>
 #include <gtest/gtest.h>
 #include <magic_enum/magic_enum_flags.hpp>
 
 import RenderGraph;
+import RenderGraph.SyncPlan;
 import RHI;
 import WindowSystem;
 import std;
@@ -110,132 +109,85 @@ struct DeviceInjector {
 const auto G_InjectDevice = DeviceInjector{};
 
 // Mock passes
-// Each mock counts its constructions: passes are born at AddPass, so every registered pass counts exactly
-// once, pruned or not. Tests assert pruning through the compiled list (via GetName) and realization through
-// the device counters.
+// Selected mocks count recordings. Tests inspect surviving nodes and resource realization after Compile.
 
-struct WriteColorPass final : IRHIGraphicsPass {
-    static constexpr StringView Name        = "WriteColor";
-    static inline Uint32        Constructed = 0;
-    [[nodiscard]] auto          GetName() const noexcept -> StringView override {
-        return Name;
-    }
+struct WriteColorPass {
+    static constexpr StringView  Name     = "WriteColor";
+    static constexpr RHIPassType Type     = RHIPassType::Transfer;
+    static inline Uint32         Recorded = 0;
 
     struct Parameter {
         RGTextureView<RHITextureUsage::RenderTarget, RHIAccess::Write> Output;
     };
 
-    WriteColorPass(UPtr<Parameter> In) : m_Parameter(std::move(In)) {
-        ++Constructed;
+    [[nodiscard]] static auto Record(const Parameter&) -> std::expected<RHITransferCommandList, ErrorMessage> {
+        ++Recorded;
+        return RHITransferCommandList{};
     }
-    [[nodiscard]] auto Record() -> std::expected<void, ErrorMessage> override {
-        return {};
-    }
-
-  private:
-    UPtr<Parameter> m_Parameter;
 };
 
-struct ReadColorPass final : IRHIGraphicsPass {
-    static constexpr StringView Name        = "ReadColor";
-    static inline Uint32        Constructed = 0;
-    [[nodiscard]] auto          GetName() const noexcept -> StringView override {
-        return Name;
-    }
+struct ReadColorPass {
+    static constexpr StringView  Name = "ReadColor";
+    static constexpr RHIPassType Type = RHIPassType::Transfer;
 
     struct Parameter {
         RGTextureView<RHITextureUsage::Sampled, RHIAccess::Read> Input;
     };
 
-    ReadColorPass(UPtr<Parameter> In) : m_Parameter(std::move(In)) {
-        ++Constructed;
+    [[nodiscard]] static auto Record(const Parameter&) -> std::expected<RHITransferCommandList, ErrorMessage> {
+        return RHITransferCommandList{};
     }
-    [[nodiscard]] auto Record() -> std::expected<void, ErrorMessage> override {
-        return {};
-    }
-
-  private:
-    UPtr<Parameter> m_Parameter;
 };
 
-struct WriteStoragePass final : IRHITransferPass {
-    static constexpr StringView Name        = "WriteStorage";
-    static inline Uint32        Constructed = 0;
-    [[nodiscard]] auto          GetName() const noexcept -> StringView override {
-        return Name;
-    }
+struct WriteStoragePass {
+    static constexpr StringView  Name = "WriteStorage";
+    static constexpr RHIPassType Type = RHIPassType::Transfer;
 
     struct Parameter {
         RGBufferView<RHIBufferUsage::Storage, RHIAccess::Write> Output;
     };
 
-    WriteStoragePass(UPtr<Parameter> In) : m_Parameter(std::move(In)) {
-        ++Constructed;
+    [[nodiscard]] static auto Record(const Parameter&) -> std::expected<RHITransferCommandList, ErrorMessage> {
+        return RHITransferCommandList{};
     }
-    [[nodiscard]] auto Record() -> std::expected<void, ErrorMessage> override {
-        return {};
-    }
-
-  private:
-    UPtr<Parameter> m_Parameter;
 };
 
-struct ReadStoragePass final : IRHITransferPass {
-    static constexpr StringView Name        = "ReadStorage";
-    static inline Uint32        Constructed = 0;
-    [[nodiscard]] auto          GetName() const noexcept -> StringView override {
-        return Name;
-    }
+struct ReadStoragePass {
+    static constexpr StringView  Name = "ReadStorage";
+    static constexpr RHIPassType Type = RHIPassType::Transfer;
 
     struct Parameter {
         RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read> Input;
     };
 
-    ReadStoragePass(UPtr<Parameter> In) : m_Parameter(std::move(In)) {
-        ++Constructed;
+    [[nodiscard]] static auto Record(const Parameter&) -> std::expected<RHITransferCommandList, ErrorMessage> {
+        return RHITransferCommandList{};
     }
-    [[nodiscard]] auto Record() -> std::expected<void, ErrorMessage> override {
-        return {};
-    }
-
-  private:
-    UPtr<Parameter> m_Parameter;
 };
 
 /// NeverPrune variant: pruning must keep this pass even with no downstream consumers.
-struct KeepReadStoragePass final : IRHITransferPass {
-    static constexpr StringView Name        = "KeepReadStorage";
-    static constexpr bool       NeverPrune  = true;
-    static inline Uint32        Constructed = 0;
-    [[nodiscard]] auto          GetName() const noexcept -> StringView override {
-        return Name;
-    }
+struct KeepReadStoragePass {
+    static constexpr StringView  Name       = "KeepReadStorage";
+    static constexpr RHIPassType Type       = RHIPassType::Transfer;
+    static constexpr bool        NeverPrune = true;
 
     struct Parameter {
         RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read> Input;
     };
 
-    KeepReadStoragePass(UPtr<Parameter> In) : m_Parameter(std::move(In)) {
-        ++Constructed;
+    [[nodiscard]] static auto Record(const Parameter&) -> std::expected<RHITransferCommandList, ErrorMessage> {
+        return RHITransferCommandList{};
     }
-    [[nodiscard]] auto Record() -> std::expected<void, ErrorMessage> override {
-        return {};
-    }
-
-  private:
-    UPtr<Parameter> m_Parameter;
 };
 
-/// @brief Compute pass mixing views and passthrough CPU scalars.
+/// @brief Mock pass mixing views and passthrough CPU scalars.
 ///
 /// The aggregate walk must declare access for the views only and leave the scalars untouched.
-struct FilterPass final : IRHIComputePass {
-    static constexpr StringView Name        = "Filter";
-    static inline Uint32        Constructed = 0;
-    static inline Uint32        LastTag     = 0;
-    [[nodiscard]] auto          GetName() const noexcept -> StringView override {
-        return Name;
-    }
+struct FilterPass {
+    static constexpr StringView  Name     = "Filter";
+    static constexpr RHIPassType Type     = RHIPassType::Transfer;
+    static inline Uint32         Recorded = 0;
+    static inline Uint32         LastTag  = 0;
 
     struct Parameter {
         RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>  Input;
@@ -244,190 +196,119 @@ struct FilterPass final : IRHIComputePass {
         Float32                                                 Scale = 1.0f;
     };
 
-    FilterPass(UPtr<Parameter> In) : m_Parameter(std::move(In)) {
-        ++Constructed;
-        LastTag = m_Parameter->Tag;
+    [[nodiscard]] static auto Record(const Parameter& Params) -> std::expected<RHITransferCommandList, ErrorMessage> {
+        ++Recorded;
+        LastTag = Params.Tag;
+        return RHITransferCommandList{};
     }
-    [[nodiscard]] auto Record() -> std::expected<void, ErrorMessage> override {
-        return {};
-    }
-
-  private:
-    UPtr<Parameter> m_Parameter;
 };
 
-struct KeepFilterPass final : IRHIComputePass {
-    static constexpr StringView Name        = "KeepFilter";
-    static constexpr bool       NeverPrune  = true;
-    static inline Uint32        Constructed = 0;
-    [[nodiscard]] auto          GetName() const noexcept -> StringView override {
-        return Name;
-    }
+struct KeepFilterPass {
+    static constexpr StringView  Name       = "KeepFilter";
+    static constexpr RHIPassType Type       = RHIPassType::Transfer;
+    static constexpr bool        NeverPrune = true;
 
     struct Parameter {
         RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>  Input;
         RGBufferView<RHIBufferUsage::Storage, RHIAccess::Write> Output;
     };
 
-    KeepFilterPass(UPtr<Parameter> In) : m_Parameter(std::move(In)) {
-        ++Constructed;
+    [[nodiscard]] static auto Record(const Parameter&) -> std::expected<RHITransferCommandList, ErrorMessage> {
+        return RHITransferCommandList{};
     }
-    [[nodiscard]] auto Record() -> std::expected<void, ErrorMessage> override {
-        return {};
-    }
-
-  private:
-    UPtr<Parameter> m_Parameter;
 };
 
-struct ReadConstantPass final : IRHIComputePass {
-    static constexpr StringView Name        = "ReadConstant";
-    static constexpr bool       NeverPrune  = true;
-    static inline Uint32        Constructed = 0;
-    [[nodiscard]] auto          GetName() const noexcept -> StringView override {
-        return Name;
-    }
+struct ReadConstantPass {
+    static constexpr StringView  Name       = "ReadConstant";
+    static constexpr RHIPassType Type       = RHIPassType::Transfer;
+    static constexpr bool        NeverPrune = true;
 
     struct Parameter {
         RGBufferView<RHIBufferUsage::Constant, RHIAccess::Read> Input;
     };
 
-    ReadConstantPass(UPtr<Parameter> In) : m_Parameter(std::move(In)) {
-        ++Constructed;
+    [[nodiscard]] static auto Record(const Parameter&) -> std::expected<RHITransferCommandList, ErrorMessage> {
+        return RHITransferCommandList{};
     }
-    [[nodiscard]] auto Record() -> std::expected<void, ErrorMessage> override {
-        return {};
-    }
-
-  private:
-    UPtr<Parameter> m_Parameter;
 };
 
-struct CopyPass final : IRHITransferPass {
-    static constexpr StringView Name        = "Copy";
-    static inline Uint32        Constructed = 0;
-    [[nodiscard]] auto          GetName() const noexcept -> StringView override {
-        return Name;
-    }
+struct CopyPass {
+    static constexpr StringView  Name = "Copy";
+    static constexpr RHIPassType Type = RHIPassType::Transfer;
 
     struct Parameter {
         RGTextureView<RHITextureUsage::TransferSrc, RHIAccess::Read> Source;
         RGBufferView<RHIBufferUsage::TransferDst, RHIAccess::Write>  Target;
     };
 
-    CopyPass(UPtr<Parameter> In) : m_Parameter(std::move(In)) {
-        ++Constructed;
+    [[nodiscard]] static auto Record(const Parameter&) -> std::expected<RHITransferCommandList, ErrorMessage> {
+        return RHITransferCommandList{};
     }
-    [[nodiscard]] auto Record() -> std::expected<void, ErrorMessage> override {
-        return {};
-    }
-
-  private:
-    UPtr<Parameter> m_Parameter;
 };
 
-/// @brief Graphics pass mixing a storage read with an imported color write.
+/// @brief Mock pass mixing a storage read with an imported color write.
 ///
 /// The imported write is the side effect that anchors its producer chain.
-struct BridgePass final : IRHIGraphicsPass {
-    static constexpr StringView Name = "Bridge";
-    [[nodiscard]] auto          GetName() const noexcept -> StringView override {
-        return Name;
-    }
+struct BridgePass {
+    static constexpr StringView  Name = "Bridge";
+    static constexpr RHIPassType Type = RHIPassType::Transfer;
 
     struct Parameter {
         RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>         Input;
         RGTextureView<RHITextureUsage::RenderTarget, RHIAccess::Write> Output;
     };
 
-    BridgePass(UPtr<Parameter> In) : m_Parameter(std::move(In)) {}
-    [[nodiscard]] auto Record() -> std::expected<void, ErrorMessage> override {
-        return {};
+    [[nodiscard]] static auto Record(const Parameter&) -> std::expected<RHITransferCommandList, ErrorMessage> {
+        return RHITransferCommandList{};
     }
-
-  private:
-    UPtr<Parameter> m_Parameter;
 };
 
 /// Depth-attachment writer mock: contributes DepthStencil to the texture's derived usage.
-struct WriteDepthPass final : IRHIGraphicsPass {
-    static constexpr StringView Name        = "WriteDepth";
-    static inline Uint32        Constructed = 0;
-    [[nodiscard]] auto          GetName() const noexcept -> StringView override {
-        return Name;
-    }
+struct WriteDepthPass {
+    static constexpr StringView  Name = "WriteDepth";
+    static constexpr RHIPassType Type = RHIPassType::Transfer;
 
     struct Parameter {
         RGTextureView<RHITextureUsage::DepthStencil, RHIAccess::Write> Depth;
     };
 
-    WriteDepthPass(UPtr<Parameter> In) : m_Parameter(std::move(In)) {
-        ++Constructed;
+    [[nodiscard]] static auto Record(const Parameter&) -> std::expected<RHITransferCommandList, ErrorMessage> {
+        return RHITransferCommandList{};
     }
-    [[nodiscard]] auto Record() -> std::expected<void, ErrorMessage> override {
-        return {};
-    }
-
-  private:
-    UPtr<Parameter> m_Parameter;
 };
 
 /// Storage-image writer mock: contributes Storage to the texture's derived usage while it survives pruning.
-struct WriteStorageTexturePass final : IRHIComputePass {
-    static constexpr StringView Name        = "WriteStorageTexture";
-    static inline Uint32        Constructed = 0;
-    [[nodiscard]] auto          GetName() const noexcept -> StringView override {
-        return Name;
-    }
+struct WriteStorageTexturePass {
+    static constexpr StringView  Name = "WriteStorageTexture";
+    static constexpr RHIPassType Type = RHIPassType::Transfer;
 
     struct Parameter {
         RGTextureView<RHITextureUsage::Storage, RHIAccess::Write> Output;
     };
 
-    WriteStorageTexturePass(UPtr<Parameter> In) : m_Parameter(std::move(In)) {
-        ++Constructed;
+    [[nodiscard]] static auto Record(const Parameter&) -> std::expected<RHITransferCommandList, ErrorMessage> {
+        return RHITransferCommandList{};
     }
-    [[nodiscard]] auto Record() -> std::expected<void, ErrorMessage> override {
-        return {};
-    }
-
-  private:
-    UPtr<Parameter> m_Parameter;
 };
 
 /// NeverPrune storage reader used as the frame anchor in ordering tests.
-struct AnchorPass final : IRHITransferPass {
-    static constexpr StringView Name       = "Anchor";
-    static constexpr bool       NeverPrune = true;
-    [[nodiscard]] auto          GetName() const noexcept -> StringView override {
-        return Name;
-    }
+struct AnchorPass {
+    static constexpr StringView  Name       = "Anchor";
+    static constexpr RHIPassType Type       = RHIPassType::Transfer;
+    static constexpr bool        NeverPrune = true;
 
     struct Parameter {
         RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read> Input;
     };
 
-    AnchorPass(UPtr<Parameter> In) : m_Parameter(std::move(In)) {}
-    [[nodiscard]] auto Record() -> std::expected<void, ErrorMessage> override {
-        return {};
+    [[nodiscard]] static auto Record(const Parameter&) -> std::expected<RHITransferCommandList, ErrorMessage> {
+        return RHITransferCommandList{};
     }
-
-  private:
-    UPtr<Parameter> m_Parameter;
 };
 
 auto ResetMockCounters() -> void {
-    WriteColorPass::Constructed                  = 0;
-    WriteDepthPass::Constructed                  = 0;
-    WriteStorageTexturePass::Constructed         = 0;
-    ReadColorPass::Constructed                   = 0;
-    WriteStoragePass::Constructed                = 0;
-    ReadStoragePass::Constructed                 = 0;
-    KeepReadStoragePass::Constructed             = 0;
-    FilterPass::Constructed                      = 0;
-    KeepFilterPass::Constructed                  = 0;
-    ReadConstantPass::Constructed                = 0;
-    CopyPass::Constructed                        = 0;
+    WriteColorPass::Recorded                     = 0;
+    FilterPass::Recorded                         = 0;
     DeviceInjector::Get().CreatedTargets         = 0;
     DeviceInjector::Get().CreatedStorageBuffers  = 0;
     DeviceInjector::Get().CreatedConstantBuffers = 0;
@@ -437,11 +318,11 @@ auto ResetMockCounters() -> void {
 }
 
 /// Pass names in compiled order — the observable result of ordering + pruning.
-[[nodiscard]] auto PassNames(const RenderPassList& List) -> std::vector<StringView> {
+[[nodiscard]] auto PassNames(const RHIPassGraph& List) -> std::vector<StringView> {
     std::vector<StringView> Names;
-    Names.reserve(List.Entries.size());
-    for (const auto& Entry : List.Entries)
-        Names.push_back(Entry.Pass->GetName());
+    Names.reserve(List.Nodes.size());
+    for (const auto& Node : List.Nodes)
+        Names.push_back(Node.Name);
     return Names;
 }
 
@@ -537,6 +418,8 @@ TEST(RenderGraphPrune, ImportedWriteKeepsItsProducerChainAlive) {
     RenderGraphBuilder Graph;
     const auto         X        = MakeStorage(Graph, "X");
     const auto         Imported = Graph.Import(RHIRef<RHITexture>{});
+    const auto         Dead     = MakeStorage(Graph, "Dead");
+    Graph.AddPass<WriteStoragePass>({.Output = Dead});
     Graph.AddPass<WriteStoragePass>({.Output = X});
     Graph.AddPass<FilterPass>({.Input = X, .Output = X});
     // Reads X and writes an imported target: the write is visible outside the graph, so the whole chain
@@ -546,29 +429,54 @@ TEST(RenderGraphPrune, ImportedWriteKeepsItsProducerChainAlive) {
     auto List = Graph.Compile();
     ASSERT_TRUE(List);
     EXPECT_EQ(PassNames(*List), (std::vector<StringView>{"WriteStorage", "Filter", "Bridge"}));
+    ASSERT_EQ(List->Nodes.size(), 3u);
+    EXPECT_TRUE(List->Nodes[0].Predecessors.empty());
+    EXPECT_EQ(List->Nodes[1].Predecessors, (std::vector<Uint32>{0}));
+    EXPECT_EQ(List->Nodes[2].Predecessors, (std::vector<Uint32>{1}));
     EXPECT_EQ(DeviceInjector::Get().CreatedStorageBuffers, 1u);
 }
-/// @brief Generic non-prunable transfer pass used to anchor graph behavior tests.
-struct NeverPruneTransferPass final : IRHITransferPass {
-    static constexpr StringView Name       = "NeverPruneTransfer";
-    static constexpr bool       NeverPrune = true;
+TEST(RenderGraphOrdering, FrameKeepsEachViewGraphInOrderWithLocalNodeIndices) {
+    ResetMockCounters();
+    RenderGraphBuilder FirstView;
+    RenderGraphBuilder SecondView;
+    const auto         FirstScratch = MakeStorage(FirstView, "Scratch");
+    FirstView.AddPass<WriteStoragePass>({.Output = FirstScratch});
+    FirstView.AddPass<KeepReadStoragePass>({.Input = FirstScratch});
+    const auto SecondScratch = MakeStorage(SecondView, "Scratch");
+    SecondView.AddPass<WriteStoragePass>({.Output = SecondScratch});
+    SecondView.AddPass<AnchorPass>({.Input = SecondScratch});
 
-    [[nodiscard]] auto GetName() const noexcept -> StringView override {
-        return Name;
+    auto First  = FirstView.Compile();
+    auto Second = SecondView.Compile();
+    ASSERT_TRUE(First);
+    ASSERT_TRUE(Second);
+    RenderResult Frame = {};
+    Frame.PassGraphs.push_back(std::move(*First));
+    Frame.PassGraphs.push_back(std::move(*Second));
+
+    ASSERT_EQ(Frame.PassGraphs.size(), 2u);
+    EXPECT_EQ(PassNames(Frame.PassGraphs[0]), (std::vector<StringView>{"WriteStorage", "KeepReadStorage"}));
+    EXPECT_EQ(PassNames(Frame.PassGraphs[1]), (std::vector<StringView>{"WriteStorage", "Anchor"}));
+    for (const auto& Graph : Frame.PassGraphs) {
+        ASSERT_EQ(Graph.Nodes.size(), 2u);
+        EXPECT_TRUE(Graph.Nodes[0].Predecessors.empty());
+        EXPECT_EQ(Graph.Nodes[1].Predecessors, (std::vector<Uint32>{0}));
     }
+}
+
+/// @brief Generic non-prunable transfer pass used to anchor graph behavior tests.
+struct NeverPruneTransferPass {
+    static constexpr StringView  Name       = "NeverPruneTransfer";
+    static constexpr RHIPassType Type       = RHIPassType::Transfer;
+    static constexpr bool        NeverPrune = true;
 
     struct Parameter {
         RGTextureView<RHITextureUsage::TransferSrc, RHIAccess::Read> Source;
     };
 
-    explicit NeverPruneTransferPass(UPtr<Parameter> In) : m_Parameter(std::move(In)) {}
-
-    [[nodiscard]] auto Record() -> std::expected<void, ErrorMessage> override {
-        return {};
+    [[nodiscard]] static auto Record(const Parameter&) -> std::expected<RHITransferCommandList, ErrorMessage> {
+        return RHITransferCommandList{};
     }
-
-  private:
-    UPtr<Parameter> m_Parameter;
 };
 
 // Generic transfer-pass anchoring
@@ -581,8 +489,8 @@ TEST(RenderGraphTransfer, NeverPruneSurvivesWithoutConsumers) {
 
     auto List = Graph.Compile();
     ASSERT_TRUE(List);
-    ASSERT_EQ(List->Entries.size(), 1u);
-    EXPECT_EQ(List->Entries.front().Pass->GetName(), "NeverPruneTransfer");
+    ASSERT_EQ(List->Nodes.size(), 1u);
+    EXPECT_EQ(List->Nodes.front().Name, "NeverPruneTransfer");
 }
 
 TEST(RenderGraphTransfer, OrdersAfterTheSourceWriter) {
@@ -599,6 +507,124 @@ TEST(RenderGraphTransfer, OrdersAfterTheSourceWriter) {
     auto List = Graph.Compile();
     ASSERT_TRUE(List);
     EXPECT_EQ(PassNames(*List), (std::vector<StringView>{"WriteColor", "NeverPruneTransfer"}));
+}
+
+struct BlitToImportedTexturePass {
+    static constexpr StringView  Name = "BlitToImportedTexture";
+    static constexpr RHIPassType Type = RHIPassType::Transfer;
+
+    struct Parameter {
+        RGTextureView<RHITextureUsage::TransferSrc, RHIAccess::Read>  Source;
+        RGTextureView<RHITextureUsage::TransferDst, RHIAccess::Write> Target;
+    };
+
+    [[nodiscard]] static auto Record(const Parameter& Params) -> std::expected<RHITransferCommandList, ErrorMessage> {
+        RHITransferCommandList Commands;
+        Commands.Blit(Params.Source.ResolvedView(), Params.Target.ResolvedView(), {.MaxX = 4, .MaxY = 4});
+        return Commands;
+    }
+};
+
+TEST(RenderGraphTransfer, BlitsToOneImportedTargetKeepTheirWriteOrder) {
+    class MockTexture final : public RHITexture {
+      public:
+        MockTexture(String Name, RHITextureUsage Usage, Uint32 MipLevels = 1)
+            : RHITexture(std::move(Name),
+                         RHITextureDesc{.Width = 4, .Height = 4, .MipLevels = MipLevels, .Usage = Usage}) {}
+    };
+
+    auto Source = RHIRef<RHITexture>::Create();
+    auto Target = RHIRef<RHITexture>::Create();
+    ASSERT_TRUE(
+        Source.Publish(std::make_unique<MockTexture>("Color", RHITextureUsage::TransferSrc, 2), RHIRefState::Ready));
+    ASSERT_TRUE(
+        Target.Publish(std::make_unique<MockTexture>("BackBuffer", RHITextureUsage::TransferDst), RHIRefState::Ready));
+
+    RenderGraphBuilder                   Graph;
+    const auto                           From = Graph.Import(Source);
+    const auto                           To   = Graph.Import(Target);
+    BlitToImportedTexturePass::Parameter Params{.Source = From, .Target = To};
+    Params.Source.Range = {.BaseMipLevel = 1, .MipLevelCount = 1};
+    Graph.AddPass<BlitToImportedTexturePass>(BlitToImportedTexturePass::Parameter{Params});
+    for (Uint32 I = 0; I < 64; ++I)
+        static_cast<void>(Graph.Import(Source));
+    Graph.AddPass<BlitToImportedTexturePass>(std::move(Params));
+
+    const auto Compiled = Graph.Compile();
+    ASSERT_TRUE(Compiled);
+    ASSERT_EQ(Compiled->Nodes.size(), 2u);
+    EXPECT_TRUE(Compiled->Nodes.front().Predecessors.empty());
+    EXPECT_EQ(Compiled->Nodes.back().Predecessors, (std::vector<Uint32>{0}));
+    for (const auto& Node : Compiled->Nodes) {
+        const auto& Commands = std::get<RHITransferPassPayload>(Node.Payload).Commands.GetCommands();
+        ASSERT_EQ(Commands.size(), 1u);
+        const auto* Blit = std::get_if<RHIBlitCmd>(&Commands.front());
+        ASSERT_NE(Blit, nullptr);
+        EXPECT_EQ(Blit->Source.Texture, Source);
+        EXPECT_EQ(Blit->Source.Range.BaseMipLevel, 1u);
+        EXPECT_EQ(Blit->Source.Range.MipLevelCount, 1u);
+        EXPECT_EQ(Blit->Target.Texture, Target);
+        const auto SourceTransition = std::ranges::find_if(
+            Node.Prologue.Textures, [&](const RHITextureTransition& Entry) { return Entry.View.Texture == Source; });
+        ASSERT_NE(SourceTransition, Node.Prologue.Textures.end());
+        EXPECT_EQ(SourceTransition->View.Range.BaseMipLevel, 1u);
+        EXPECT_EQ(SourceTransition->View.Range.MipLevelCount, 1u);
+        const auto Transition = std::ranges::find_if(
+            Node.Prologue.Textures, [&](const RHITextureTransition& Entry) { return Entry.View.Texture == Target; });
+        ASSERT_NE(Transition, Node.Prologue.Textures.end());
+        EXPECT_EQ(Transition->View.Usage, RHITextureUsage::TransferDst);
+        EXPECT_EQ(Transition->View.Access, RHIAccess::Write);
+        EXPECT_EQ(Transition->Stage, RHISyncStage::AllTransfer);
+    }
+}
+
+TEST(RenderGraphTransfer, BlitCommandsKeepDestinationUnitsUntilBackendRecording) {
+    const RHITextureView   Source{.Texture = RHIRef<RHITexture>::Create(), .Usage = RHITextureUsage::TransferSrc};
+    const RHITextureView   Target{.Texture = RHIRef<RHITexture>::Create(), .Usage = RHITextureUsage::TransferDst};
+    RHITransferCommandList Commands;
+    Commands.Blit(Source, Target, {.MinX = 3, .MinY = 5, .MaxX = 14, .MaxY = 18});
+    Commands.BlitNormalized(Source, Target, {.MinX = 0.5f, .MaxX = 1.0f, .MaxY = 0.75f});
+    Commands.BlitNormalized(Source, Target);
+
+    const auto Recorded = Commands.GetCommands();
+    ASSERT_EQ(Recorded.size(), 3u);
+    ASSERT_TRUE(std::holds_alternative<RHIBlitCmd>(Recorded[0]));
+    const auto& Pixel = std::get<RHIBlitCmd>(Recorded[0]).Region;
+    EXPECT_EQ(Pixel.MinX, 3u);
+    EXPECT_EQ(Pixel.MinY, 5u);
+    EXPECT_EQ(Pixel.MaxX, 14u);
+    EXPECT_EQ(Pixel.MaxY, 18u);
+
+    ASSERT_TRUE(std::holds_alternative<RHIBlitNormalizedCmd>(Recorded[1]));
+    const auto& Normalized = std::get<RHIBlitNormalizedCmd>(Recorded[1]).Region;
+    EXPECT_EQ(Normalized.MinX, 0.5f);
+    EXPECT_EQ(Normalized.MaxY, 0.75f);
+
+    ASSERT_TRUE(std::holds_alternative<RHIBlitNormalizedCmd>(Recorded[2]));
+    const auto& Default = std::get<RHIBlitNormalizedCmd>(Recorded[2]).Region;
+    EXPECT_EQ(Default.MinX, 0.0f);
+    EXPECT_EQ(Default.MinY, 0.0f);
+    EXPECT_EQ(Default.MaxX, 1.0f);
+    EXPECT_EQ(Default.MaxY, 1.0f);
+}
+
+TEST(RenderGraphSync, ExplicitStageOverridesUsageAndUnspecifiedShaderStageUsesPassDefault) {
+    std::vector<RGResourceEntry> Resources;
+    Resources.emplace_back("Color", RHIRef<RHITexture>{});
+    Resources.emplace_back("Storage", RHIRef<RHIBuffer>{});
+
+    RGPassNode Node{.DefaultStage = RHISyncStage::AllGraphics};
+    Node.Textures.push_back({.Texture = {.Index = 0},
+                             .Usage   = RHITextureUsage::RenderTarget,
+                             .Access  = RHIAccess::Write,
+                             .Stage   = RHISyncStage::AllGraphics});
+    Node.Buffers.push_back({.Buffer = {.Index = 1}, .Usage = RHIBufferUsage::Storage, .Access = RHIAccess::Read});
+
+    const auto Prologue = BuildPassPrologue(Node, Resources);
+    ASSERT_EQ(Prologue.Textures.size(), 1u);
+    EXPECT_EQ(Prologue.Textures.front().Stage, RHISyncStage::AllGraphics);
+    ASSERT_EQ(Prologue.Buffers.size(), 1u);
+    EXPECT_EQ(Prologue.Buffers.front().Stage, RHISyncStage::AllGraphics);
 }
 
 // Creation usage
@@ -618,6 +644,11 @@ TEST(RenderGraphCreationUsage, CreationUsageFlowsThroughVerbatim) {
 
     auto List = Graph.Compile();
     ASSERT_TRUE(List);
+    ASSERT_EQ(List->Nodes.size(), 2u);
+    ASSERT_EQ(List->Nodes[0].Prologue.Textures.size(), 1u);
+    EXPECT_EQ(List->Nodes[0].Prologue.Textures.front().Stage, RHISyncStage::ColorAttachmentOutput);
+    ASSERT_EQ(List->Nodes[1].Prologue.Textures.size(), 1u);
+    EXPECT_EQ(List->Nodes[1].Prologue.Textures.front().Stage, RHISyncStage::AllTransfer);
     ASSERT_EQ(DeviceInjector::Get().CreatedTargets, 1u);
     const auto Usage = DeviceInjector::Get().LastTargetUsage;
     EXPECT_TRUE(magic_enum::enum_flags_test(Usage, RHITextureUsage::RenderTarget));
@@ -899,7 +930,7 @@ TEST(RenderGraphParameter, PassthroughFieldsSurviveTheAggregateWalkUntouched) {
     auto List = Graph.Compile();
     ASSERT_TRUE(List);
     EXPECT_EQ(FilterPass::LastTag, 42u);
-    EXPECT_EQ(FilterPass::Constructed, 1u);
+    EXPECT_EQ(FilterPass::Recorded, 1u);
 }
 // Transfer passes
 
@@ -914,7 +945,7 @@ TEST(RenderGraphTransfer, CopyPassBuildsWithoutAPipeline) {
     auto List = Graph.Compile();
     ASSERT_TRUE(List);
     EXPECT_EQ(PassNames(*List), (std::vector<StringView>{"WriteColor", "Copy"}));
-    EXPECT_EQ(List->Entries.back().Pass->GetType(), RHIPassType::Transfer);
+    EXPECT_TRUE(std::holds_alternative<RHITransferPassPayload>(List->Nodes.back().Payload));
 }
 // Compile contract
 
@@ -948,9 +979,9 @@ TEST(RenderGraphContract, AddPassAfterCompileIsIgnored) {
 
     auto List = Graph.Compile();
     ASSERT_TRUE(List);
-    EXPECT_EQ(List->Entries.size(), 1u);
+    EXPECT_EQ(List->Nodes.size(), 1u);
 
     // A late AddPass logs and is ignored; the compiled list is untouched.
     Graph.AddPass<WriteColorPass>({.Output = Imported});
-    EXPECT_EQ(WriteColorPass::Constructed, 1u);
+    EXPECT_EQ(WriteColorPass::Recorded, 1u);
 }

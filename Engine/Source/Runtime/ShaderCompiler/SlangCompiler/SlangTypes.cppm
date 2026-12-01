@@ -124,6 +124,22 @@ export [[nodiscard]] auto ToShaderStage(SlangStage Stage) -> ShaderStage {
 
 export [[nodiscard]] auto ToShaderScalarType(slang::TypeReflection::ScalarType ScalarType) -> ShaderScalarType {
     switch (ScalarType) {
+    case slang::TypeReflection::ScalarType::Int8:
+        return ShaderScalarType::Int8;
+    case slang::TypeReflection::ScalarType::UInt8:
+        return ShaderScalarType::Uint8;
+    case slang::TypeReflection::ScalarType::Int16:
+        return ShaderScalarType::Int16;
+    case slang::TypeReflection::ScalarType::UInt16:
+        return ShaderScalarType::Uint16;
+    case slang::TypeReflection::ScalarType::Int64:
+        return ShaderScalarType::Int64;
+    case slang::TypeReflection::ScalarType::UInt64:
+        return ShaderScalarType::Uint64;
+    case slang::TypeReflection::ScalarType::Float16:
+        return ShaderScalarType::Float16;
+    case slang::TypeReflection::ScalarType::Float64:
+        return ShaderScalarType::Float64;
     case slang::TypeReflection::ScalarType::Float32:
         return ShaderScalarType::Float32;
     case slang::TypeReflection::ScalarType::Int32:

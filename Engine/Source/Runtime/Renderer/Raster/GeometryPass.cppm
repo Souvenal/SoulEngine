@@ -14,24 +14,28 @@ import ShaderCompiler;
 
 namespace SoulEngine {
 
-export class GeometryPass final : public IRHIGraphicsPass {
+export class GeometryPass {
   public:
-    static constexpr StringView Name = "GeometryPass";
-    [[nodiscard]] auto          GetName() const noexcept -> StringView override {
-        return Name;
-    }
+    static constexpr StringView  Name = "GeometryPass";
+    static constexpr RHIPassType Type = RHIPassType::Graphics;
 
-    /// Static pipeline descriptor for PipelineRegistry::Register<GeometryPass>().
+    /// @brief Describes the pipeline built asynchronously on the first required use.
     [[nodiscard]] static auto BuildPipelineRequest() -> GraphicsPipelineRequest {
         const auto ShaderPath = EnginePaths::Get().EngineShadersDirPath() / "Raster" / "RasterGeometry.slang";
         return GraphicsPipelineRequest{
-            .VertEntry        = {.SourcePath = ShaderPath, .EntryPoint = "vertMain"},
-            .FragEntry        = {.SourcePath = ShaderPath, .EntryPoint = "fragMain"},
-            .ColorAttachments = {{.Format = RHIFormat::B8G8R8A8_UNORM},
-                                 {.Format = RHIFormat::R16G16B16A16_SFLOAT},
-                                 {.Format = RHIFormat::R32_UINT},
-                                 {.Format = RHIFormat::R32_UINT}},
-            .DepthFormat      = RHIFormat::D32_SFLOAT,
+            .Shader =
+                {
+                    .Vertex   = {.SourcePath = ShaderPath, .EntryPoint = "vertMain"},
+                    .Fragment = {.SourcePath = ShaderPath, .EntryPoint = "fragMain"},
+                },
+            .State =
+                {
+                    .ColorAttachments = {{.Format = RHIFormat::B8G8R8A8_UNORM},
+                                         {.Format = RHIFormat::R16G16B16A16_SFLOAT},
+                                         {.Format = RHIFormat::R32_UINT},
+                                         {.Format = RHIFormat::R32_UINT}},
+                    .DepthFormat      = RHIFormat::D32_SFLOAT,
+                },
         };
     }
 
@@ -57,71 +61,58 @@ export class GeometryPass final : public IRHIGraphicsPass {
         Uint32                                                         DrawCount          = 0;
     };
 
-    GeometryPass(UPtr<Parameter> In) : m_Parameter(std::move(In)) {}
-
-    [[nodiscard]] auto Record() -> std::expected<void, ErrorMessage> override {
-        m_Commands.clear();
-        m_Attachments = {};
-
-        if (!m_Parameter->Albedo.Resolved || !m_Parameter->Normal.Resolved || !m_Parameter->MaterialId.Resolved ||
-            !m_Parameter->EntityId.Resolved || !m_Parameter->Depth.Resolved)
-            return std::unexpected(ErrorMessage("Geometry pass resources are not ready: gbuffer attachment"));
-        if (!m_Parameter->LinearSampler || !m_Parameter->AnisotropicSampler)
-            return std::unexpected(ErrorMessage("Geometry pass resources are not ready: sampler"));
-        if (!m_Parameter->FrameBuffer.Resolved || !m_Parameter->ViewBuffer.Resolved)
-            return std::unexpected(ErrorMessage("Geometry pass resources are not ready: frame/view constant buffer"));
-        if (!m_Parameter->InstanceBuffer.Resolved || !m_Parameter->GeometryBuffer.Resolved ||
-            !m_Parameter->MaterialBuffer.Resolved || !m_Parameter->IndirectBuffer.Resolved)
-            return std::unexpected(ErrorMessage("Geometry pass resources are not ready: storage buffer"));
-        if (m_Parameter->DrawCount == 0)
-            return std::unexpected(ErrorMessage("Geometry pass resources are not ready: draw count"));
-
-        m_Attachments = RHIGraphicsAttachments{
+    [[nodiscard]] static auto BuildAttachments(const Parameter& Params) -> RHIGraphicsAttachments {
+        return RHIGraphicsAttachments{
             .ColorAttachments =
                 {
-                    {.View       = m_Parameter->Albedo.ResolvedView(),
+                    {.View       = Params.Albedo.ResolvedView(),
                      .ClearValue = std::array<Float32, 4>{0.025f, 0.035f, 0.055f, 1.0f}},
-                    {.View       = m_Parameter->Normal.ResolvedView(),
+                    {.View       = Params.Normal.ResolvedView(),
                      .ClearValue = std::array<Float32, 4>{0.0f, 0.0f, 1.0f, 1.0f}},
-                    {.View       = m_Parameter->MaterialId.ResolvedView(),
+                    {.View       = Params.MaterialId.ResolvedView(),
                      .ClearValue = std::array<Float32, 4>{0.0f, 0.0f, 0.0f, 1.0f}},
-                    {.View       = m_Parameter->EntityId.ResolvedView(),
+                    {.View       = Params.EntityId.ResolvedView(),
                      .ClearValue = std::array<Uint32, 4>{GBuffer::BackgroundEntityId, 0, 0, 0}},
                 },
             .DepthAttachment =
                 RHIDepthAttachmentDesc{
-                    .View       = m_Parameter->Depth.ResolvedView(),
+                    .View       = Params.Depth.ResolvedView(),
                     .ClearValue = {.Depth = 1.0f, .Stencil = 0},
                 },
         };
-        SetViewport(0.0f,
-                    0.0f,
-                    static_cast<Float32>(m_Parameter->Albedo.Resolved->GetWidth()),
-                    static_cast<Float32>(m_Parameter->Albedo.Resolved->GetHeight()));
-        SetScissorRect(0, 0, m_Parameter->Albedo.Resolved->GetWidth(), m_Parameter->Albedo.Resolved->GetHeight());
-
-        if (auto R = BindResources(std::array{
-                RHIShaderBindingRequest{"g_rasterFrameView.frame", m_Parameter->FrameBuffer.ResolvedView()},
-                RHIShaderBindingRequest{"g_rasterFrameView.view", m_Parameter->ViewBuffer.ResolvedView()},
-                RHIShaderBindingRequest{"g_rasterFrameView.linearSampler",
-                                        RHISamplerView{.Sampler = m_Parameter->LinearSampler}},
-            });
-            !R)
-            return std::unexpected(R.error());
-        if (auto R = BindResources(std::array{
-                RHIShaderBindingRequest{"g_rasterDraw.instances", m_Parameter->InstanceBuffer.ResolvedView()},
-                RHIShaderBindingRequest{"g_rasterDraw.geometryTable.records",
-                                        m_Parameter->GeometryBuffer.ResolvedView()},
-                RHIShaderBindingRequest{"g_rasterDraw.materials", m_Parameter->MaterialBuffer.ResolvedView()},
-            });
-            !R)
-            return std::unexpected(R.error());
-        DrawIndirect(m_Parameter->IndirectBuffer.Resolved, 0, m_Parameter->DrawCount);
-        return {};
     }
 
-  private:
-    UPtr<Parameter> m_Parameter;
+    [[nodiscard]] static auto BuildBindings(const Parameter& Params) -> RHIShaderBindings {
+        RHIShaderBindings Bindings;
+        Bindings.SetBuffer("g_rasterFrameView.frame", Params.FrameBuffer.ResolvedView());
+        Bindings.SetBuffer("g_rasterFrameView.view", Params.ViewBuffer.ResolvedView());
+        Bindings.SetSampler("g_rasterFrameView.linearSampler", RHISamplerView{.Sampler = Params.LinearSampler});
+        Bindings.SetBuffer("g_rasterDraw.instances", Params.InstanceBuffer.ResolvedView());
+        Bindings.SetBuffer("g_rasterDraw.geometryTable.records", Params.GeometryBuffer.ResolvedView());
+        Bindings.SetBuffer("g_rasterDraw.materials", Params.MaterialBuffer.ResolvedView());
+        return Bindings;
+    }
+
+    [[nodiscard]] static auto Record(const Parameter& Params) -> std::expected<RHIGraphicsCommandList, ErrorMessage> {
+        const auto  TargetView = Params.Albedo.ResolvedView();
+        const auto* Target     = TargetView.Texture.TryGet();
+        if (!Target)
+            return std::unexpected(ErrorMessage("Geometry pass target is not ready"));
+        if (!Params.AnisotropicSampler)
+            return std::unexpected(ErrorMessage("Geometry pass anisotropic sampler is not ready"));
+        const auto Indirect = Params.IndirectBuffer.ResolvedView();
+        if (Indirect.Buffer.GetState() == RHIRefState::Unknown)
+            return std::unexpected(ErrorMessage("Geometry pass requires an indirect buffer"));
+        if (Params.DrawCount == 0)
+            return std::unexpected(ErrorMessage("Geometry pass draw count is zero"));
+
+        RHIGraphicsCommandList Commands;
+        Commands.SetViewport(
+            0.0f, 0.0f, static_cast<Float32>(Target->GetWidth()), static_cast<Float32>(Target->GetHeight()));
+        Commands.SetScissorRect(0, 0, Target->GetWidth(), Target->GetHeight());
+        Commands.DrawIndirect(Indirect.Buffer, 0, Params.DrawCount);
+        return Commands;
+    }
 };
 
 } // namespace SoulEngine

@@ -6,7 +6,7 @@ import WindowSystem;
 import RHI.Types;
 import RHI.Ref;
 import RHI.Pipeline;
-import RHI.Pass;
+import RHI.PassGraph;
 import RHI.Command;
 
 import std;
@@ -70,11 +70,6 @@ auto RHIRenderDevice::CreateSampler(StringView Name, const RHISamplerDesc& Desc)
     return std::unexpected(NotImplemented("CreateSampler"));
 }
 
-auto RHIRenderDevice::CreateShaderBindingSet(StringView Name, const RHIShaderBindingSetDesc& Desc)
-    -> std::expected<RHIRef<RHIShaderBindingSet>, ErrorMessage> {
-    return std::unexpected(NotImplemented("CreateShaderBindingSet"));
-}
-
 auto RHIRenderDevice::CreateGraphicsPipeline(StringView Name, const RHIGraphicsPipelineDesc& Desc)
     -> std::expected<RHIRef<RHIGraphicsPipeline>, ErrorMessage> {
     return std::unexpected(NotImplemented("CreateGraphicsPipeline"));
@@ -112,6 +107,10 @@ auto RHIRenderDevice::BuildTlas(RHIRef<RHITopLevelAccelerationStructure> Tlas) -
 
 auto RHIRenderDevice::Tick() -> std::expected<void, ErrorMessage> {
     return std::unexpected(NotImplemented("Tick"));
+}
+
+auto RHIRenderDevice::GetBackBuffer() const -> RHIRef<RHITexture> {
+    return {};
 }
 
 auto RHIRenderDevice::BeginFrame() -> std::expected<void, ErrorMessage> {

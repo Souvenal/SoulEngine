@@ -27,8 +27,9 @@ Rules for where comments live and what they document. Language-specific behavior
 ## Form and Width
 
 - Comment lines have a hard ceiling of 110 characters; no line may exceed it, and wrapping a comment paragraph earlier than the ceiling allows is equally a violation. The 80-column habit is banned.
-- Exactly two documentation forms exist. Short: a single `/// @brief ...` line. Long: full Doxygen structure — `@brief` summary, a blank `///` separator, detail paragraphs, `@param`/`@return` as needed. The intermediate form (multi-line prose without `@brief`) is banned.
+- Declaration documentation starts with `/// @brief ...`. For longer documentation, follow the summary with a blank `///` separator and add details, `@param`, or `@return` as needed.
 - Short member notes use trailing `///< ...`; multi-line explanations go above the member as `///` blocks.
+- Maintainers sign handwritten notes with `/// @note **<handle>:**` on declarations and inside function bodies. The handle starts with a letter, digit, or underscore and can also contain hyphens and periods. On a declaration, place the note after the `@brief` summary and a blank `///` separator. In a function body, begin a standalone note block with the signature next to the relevant step. Standalone signed note blocks may span multiple lines without `@brief`.
 
 ## Type-Level Content
 
@@ -41,4 +42,4 @@ Rules for where comments live and what they document. Language-specific behavior
 - State what the code does, never what it does not. Negative self-justification ("bytes never ride creation", "never a graph resource") is banned; a missing responsibility is documented by the interface that owns it.
 - Comments describe the current design as if no earlier version existed. State invariants positively in the present tense; never reference removed or deprecated mechanisms, and never write changelog-style commentary ("no longer", "used to", "previously", "instead of the old X"). The rationale for a change belongs in the commit message; the comment states only what is true now.
 - Use only vocabulary that already exists in the codebase — never invent terms. Engine threads are exactly Game/Render/RHI/Worker; an API thread contract says `any thread` or names a concrete thread ("producer/consumer" appears only in TaskGraph's task-supply sense).
-- User-written comments (especially `// Note:`) are preserved verbatim: never delete or reword them unless the user asks (AGENTS.md Code Editing Rules). One exception: when your change falsifies a comment's premise — the mechanism or constraint it describes no longer exists — updating or deleting that comment is part of the change itself. A stale comment is a defect, not preserved knowledge.
+- User-written comments (especially `// Note:`) are preserved verbatim: never delete or reword them unless the user asks (AGENTS.md Code Editing Rules). This applies to signed maintainer notes and existing `// NOTE:` comments. One exception: when your change falsifies a comment's premise — the mechanism or constraint it describes no longer exists — updating or deleting that comment is part of the change itself. A stale comment is a defect, not preserved knowledge.

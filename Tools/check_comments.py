@@ -8,7 +8,7 @@ Errors (exit 1):
     lines, ///< trailing notes, blank /// separators, and aligned
     continuations whose content carries leading indentation)
   - banner lines: comment lines with >=3 consecutive box-drawing characters
-  - multi-line /// blocks without @brief (the banned intermediate form)
+  - multi-line /// blocks without @brief, except standalone signed maintainer notes
 
 Code lines with trailing comments are not width-checked (the limit applies to
 comment lines, not code). --fix reflows early-wrapped paragraphs and degrades
@@ -21,6 +21,7 @@ import sys
 
 WIDTH = 110
 BOX_DRAWING = re.compile(r"[\u2500-\u257F]{3,}")
+MAINTAINER_NOTE = re.compile(r"@note\s+\*\*\w[\w.-]*:\*\*(?:\s|$)")
 PATTERNS = (
     "Engine/Source/**/*.h",
     "Engine/Source/**/*.hpp",
@@ -184,7 +185,8 @@ def check_lines(path, lines):
             while end < len(lines) and lines[end].lstrip().startswith("///"):
                 end += 1
             block = lines[index:end]
-            if len(block) >= 2 and not any("@brief" in entry for entry in block):
+            is_maintainer_note = bool(MAINTAINER_NOTE.match(stripped[3:].lstrip()))
+            if len(block) >= 2 and not is_maintainer_note and not any("@brief" in entry for entry in block):
                 errors.append(f"{path}:{index + 1}: multi-line /// block without @brief")
             index = end
         else:

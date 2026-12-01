@@ -13,9 +13,9 @@ auto VulkanFrameContext::Create(const VulkanResourceContext& Context, Uint32 Fra
     -> std::expected<VulkanFrameContext, ErrorMessage> {
     auto SemaRes = Context.GetDevice().createSemaphore({});
     if (SemaRes.result != vk::Result::eSuccess)
-        return std::unexpected(ErrorMessage("Failed to create present-complete semaphore"));
+        return std::unexpected(ErrorMessage("Failed to create ready-for-render semaphore"));
     Context.GetDebugUtils().SetObjectName(*SemaRes.value,
-                                          Format("Internal/Semaphore/PresentComplete/Frame{}", FrameIndex));
+                                          Format("Internal/Semaphore/ReadyForRender/Frame{}", FrameIndex));
     // Main pool (for primary buffer)
 
     vk::CommandPoolCreateInfo PoolCI{
@@ -38,7 +38,7 @@ auto VulkanFrameContext::Create(const VulkanResourceContext& Context, Uint32 Fra
         return std::unexpected(ErrorMessage("VulkanFrameContext: failed to allocate primary command buffer"));
     Context.GetDebugUtils().SetObjectName(*PrimaryRes.value[0],
                                           Format("Internal/CommandBuffer/Primary/Frame{}", FrameIndex));
-    // Sub pool (per RenderPassList secondary buffers)
+    // Sub pool (per RHIPassGraph secondary buffers)
 
     vk::CommandPoolCreateInfo SubPoolCI{
         .flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer | vk::CommandPoolCreateFlagBits::eTransient,
@@ -51,7 +51,7 @@ auto VulkanFrameContext::Create(const VulkanResourceContext& Context, Uint32 Fra
                                           Format("Internal/CommandPool/Secondary/Frame{}", FrameIndex));
 
     return VulkanFrameContext{
-        .PresentComplete                 = std::move(SemaRes.value),
+        .ReadyForRender                  = std::move(SemaRes.value),
         .SubmissionCompleteTimelineValue = 0,
         .Pool                            = std::move(PoolRes.value),
         .PrimaryBuffer                   = std::move(PrimaryRes.value[0]),

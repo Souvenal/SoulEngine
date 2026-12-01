@@ -15,18 +15,23 @@ import ShaderCompiler;
 namespace SoulEngine {
 
 /// @brief Filters culling output instances by entity ID for editor selection.
-export class SelectionFilterPass final : public IRHIComputePass {
-  public:
-    static constexpr StringView Name = "SelectionFilterPass";
-    [[nodiscard]] auto          GetName() const noexcept -> StringView override {
-        return Name;
-    }
+export class SelectionFilterPass {
+    struct PushConstants {
+        Uint32 SelectedEntityId = 0;
+    };
 
-    /// Static pipeline descriptor for PipelineRegistry::Register<SelectionFilterPass>().
+  public:
+    static constexpr StringView  Name = "SelectionFilterPass";
+    static constexpr RHIPassType Type = RHIPassType::Compute;
+
+    /// @brief Describes the pipeline built asynchronously on the first required use.
     [[nodiscard]] static auto BuildPipelineRequest() -> ComputePipelineRequest {
         const auto ShaderPath = EnginePaths::Get().EngineShadersDirPath() / "Editor" / "SelectionFilter.slang";
         return ComputePipelineRequest{
-            .ComputeEntry = {.SourcePath = ShaderPath, .EntryPoint = "filterMain"},
+            .Shader =
+                {
+                    .Compute = {.SourcePath = ShaderPath, .EntryPoint = "filterMain"},
+                },
         };
     }
 
@@ -44,39 +49,27 @@ export class SelectionFilterPass final : public IRHIComputePass {
         Uint32                                                                    SelectedEntityId = 0;
     };
 
-    SelectionFilterPass(UPtr<Parameter> In) : m_Parameter(std::move(In)) {}
+    [[nodiscard]] static auto BuildBindings(const Parameter& Params) -> RHIShaderBindings {
+        RHIShaderBindings Bindings;
+        Bindings.SetBuffer("g_selectionFilter.sceneInstances", Params.ViewInstances.ResolvedView());
+        Bindings.SetBuffer("g_selectionFilter.sceneIndirectCommands", Params.ViewIndirect.ResolvedView());
+        Bindings.SetBuffer("g_selectionFilter.selectedInstances", Params.SelectedInstances.ResolvedView());
+        Bindings.SetBuffer("g_selectionFilter.selectedIndirectCommands", Params.SelectedIndirect.ResolvedView());
+        Bindings.SetBuffer("g_selectionFilter.commandCounters", Params.SelectedCounters.ResolvedView());
 
-    [[nodiscard]] auto Record() -> std::expected<void, ErrorMessage> override {
-        m_Commands.clear();
+        Bindings.AddPushConstants("push", PushConstants{.SelectedEntityId = Params.SelectedEntityId});
 
-        if (!m_Parameter->ViewInstances.Resolved || !m_Parameter->ViewIndirect.Resolved ||
-            !m_Parameter->SelectedInstances.Resolved || !m_Parameter->SelectedIndirect.Resolved ||
-            !m_Parameter->SelectedCounters.Resolved || m_Parameter->CommandCount == 0)
-            return std::unexpected(ErrorMessage("Selection filter pass resources are not ready"));
-
-        if (auto R = BindResources(std::array{
-                RHIShaderBindingRequest{"g_selectionFilter.sceneInstances", m_Parameter->ViewInstances.ResolvedView()},
-                RHIShaderBindingRequest{"g_selectionFilter.sceneIndirectCommands",
-                                        m_Parameter->ViewIndirect.ResolvedView()},
-                RHIShaderBindingRequest{"g_selectionFilter.selectedInstances",
-                                        m_Parameter->SelectedInstances.ResolvedView()},
-                RHIShaderBindingRequest{"g_selectionFilter.selectedIndirectCommands",
-                                        m_Parameter->SelectedIndirect.ResolvedView()},
-                RHIShaderBindingRequest{"g_selectionFilter.commandCounters",
-                                        m_Parameter->SelectedCounters.ResolvedView()},
-            });
-            !R)
-            return std::unexpected(R.error());
-
-        if (auto R = PushConstants(0, m_Parameter->SelectedEntityId); !R)
-            return std::unexpected(R.error());
-
-        Dispatch(m_Parameter->CommandCount);
-        return {};
+        return Bindings;
     }
 
-  private:
-    UPtr<Parameter> m_Parameter;
+    [[nodiscard]] static auto Record(const Parameter& Params) -> std::expected<RHIComputeCommandList, ErrorMessage> {
+        if (Params.CommandCount == 0)
+            return std::unexpected(ErrorMessage("Selection filter pass command count is zero"));
+
+        RHIComputeCommandList Commands;
+        Commands.Dispatch(Params.CommandCount);
+        return Commands;
+    }
 };
 
 } // namespace SoulEngine

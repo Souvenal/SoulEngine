@@ -16,4 +16,5 @@ Read this document when creating, splitting, exporting, or moving a C++ module o
 - Shared cross-backend APIs are exported once from the primary interface. Backend partitions supply the platform definition.
 - Use ordinary `namespace SoulEngine` blocks and explicit declaration-level `export`; do not use `export namespace`.
 - Avoid anonymous and `Detail` helper namespaces. Module linkage keeps non-exported declarations private; non-module tests and tools use ordinary namespace scope.
+- Define module implementation helpers as non-exported functions. Use namespace-scope `static` only when translation-unit-local linkage is intentional.
 - Keep module targets as `moduleonly` with C++ modules enabled. Interface `.cppm` sources are public; implementation `.cpp` sources are ordinary target sources. Promote to a static archive only after a reproducible build or link requirement proves it necessary.

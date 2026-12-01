@@ -36,9 +36,6 @@ RayTracingRenderer::~RayTracingRenderer() {
 }
 
 [[nodiscard]] auto RayTracingRenderer::OnAttach() -> std::expected<void, ErrorMessage> {
-    auto& Registry = PipelineRegistry::Get();
-    Registry.Register<PathTracingPass>();
-
     auto SamplerLinear = RHIRenderDevice::Get().CreateSampler("Renderer/RayTracing/Sampler/Linear",
                                                               {.Profile = RHISamplerProfile::LinearRepeat});
     if (!SamplerLinear)
@@ -72,6 +69,11 @@ auto RayTracingRenderer::OnDetach() -> void {
     const auto Instances = FilterInstances(Scene.Instances);
     if (Instances.empty())
         return Result;
+
+    const auto BackBuffer = RHIRenderDevice::Get().GetBackBuffer();
+    if (!BackBuffer)
+        return std::unexpected(ErrorMessage("Ray tracing requires a backbuffer"));
+
     auto TextureIndices = ResolveBindlessTextureIndices(Scene.Textures);
     if (!TextureIndices)
         return std::unexpected(TextureIndices.error().Append("Ray-tracing bindless texture resolution failed"));
@@ -183,17 +185,21 @@ auto RayTracingRenderer::OnDetach() -> void {
     });
 
     Graph.AddPass<BlitToSwapchainPass>({
-        .Source    = OutputHandle,
-        .DstX      = View.Viewport.X,
-        .DstY      = View.Viewport.Y,
-        .DstWidth  = ViewWidth,
-        .DstHeight = ViewHeight,
+        .Source = OutputHandle,
+        .Target = Graph.Import(BackBuffer),
+        .Destination =
+            {
+                .MinX = View.Viewport.X,
+                .MinY = View.Viewport.Y,
+                .MaxX = static_cast<Uint64>(View.Viewport.X) + ViewWidth,
+                .MaxY = static_cast<Uint64>(View.Viewport.Y) + ViewHeight,
+            },
     });
 
     auto PassList = Graph.Compile();
     if (!PassList)
         return std::unexpected(PassList.error().Append("RayTracingRenderer frame graph compile failed"));
-    Result.CmdList = std::move(*PassList);
+    Result.PassGraphs.push_back(std::move(*PassList));
 
     return Result;
 }

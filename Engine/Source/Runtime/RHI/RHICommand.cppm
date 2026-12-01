@@ -1,7 +1,3 @@
-module;
-
-#include <imgui_threaded_rendering.h>
-
 export module RHI.Command;
 
 export import RHI.Types;
@@ -71,16 +67,18 @@ export struct RHIReadbackTextureCmd {
     RHIRef<RHIReadback> Target    = nullptr;
 };
 
-/// @brief Blit the complete render target into the acquired swapchain image.
-///
-/// This is the only present path: the backend resolves the current swapchain image, which stays
-/// backend-private. Fixed nearest filtering.
-export struct RHIBlitToSwapchainCmd {
-    RHIRef<RHITexture> Source    = nullptr;
-    Uint32             DstX      = 0;
-    Uint32             DstY      = 0;
-    Uint32             DstWidth  = 1;
-    Uint32             DstHeight = 1;
+/// @brief Blits a whole source mip into a target pixel rectangle using nearest filtering.
+export struct RHIBlitCmd {
+    RHITextureView Source = {};
+    RHITextureView Target = {};
+    Rect<Uint64>   Region = {}; ///< Edges in target mip texels with exclusive maximum coordinates.
+};
+
+/// @brief Blits a whole source mip into a normalized target rectangle using nearest filtering.
+export struct RHIBlitNormalizedCmd {
+    RHITextureView Source = {};
+    RHITextureView Target = {};
+    Rect<Float32>  Region = {.MaxX = 1.0f, .MaxY = 1.0f}; ///< Edges from top left (0, 0) to bottom right (1, 1).
 };
 
 /// @brief All command types dispatched via std::visit.
@@ -91,16 +89,82 @@ export using RHICommand = std::variant<RHISetViewportCmd,
                                        RHIDispatchCmd,
                                        RHITraceRaysCmd,
                                        RHIReadbackTextureCmd,
-                                       RHIBlitToSwapchainCmd>;
+                                       RHIBlitCmd,
+                                       RHIBlitNormalizedCmd>;
 
-/// @brief One Dear ImGui overlay to record over the acquired presentation image.
-///
-/// All pointers are non-owning. The producer's frame slot retains the snapshot, texture queue, and mutex
-/// until RHIRenderDevice::Execute() returns.
-export struct RHIImGuiPresentationOverlayCmd {
-    ImDrawDataSnapshot* Snapshot     = nullptr;
-    ImTextureQueue*     TextureQueue = nullptr;
-    std::mutex*         TextureMutex = nullptr;
+export class RHIGraphicsCommandList {
+  public:
+    [[nodiscard]] auto GetCommands() const noexcept -> std::span<const RHICommand> {
+        return m_Commands;
+    }
+
+    auto SetViewport(Float32 X, Float32 Y, Float32 W, Float32 H, Float32 MinDepth = 0.0f, Float32 MaxDepth = 1.0f)
+        -> void;
+
+    auto SetScissorRect(Int32 X, Int32 Y, Uint32 W, Uint32 H) -> void;
+
+    auto Draw() -> void;
+
+    auto DrawIndirect(RHIRef<RHIBuffer> IndirectBuffer,
+                      Uint64            Offset    = 0,
+                      Uint32            DrawCount = 1,
+                      Uint32            Stride    = sizeof(Uint32) * 4) -> void;
+
+  private:
+    std::vector<RHICommand> m_Commands = {};
+};
+
+export class RHIComputeCommandList {
+  public:
+    [[nodiscard]] auto GetCommands() const noexcept -> std::span<const RHICommand> {
+        return m_Commands;
+    }
+
+    auto Dispatch(Uint32 GroupCountX, Uint32 GroupCountY = 1, Uint32 GroupCountZ = 1) -> void;
+
+  private:
+    std::vector<RHICommand> m_Commands = {};
+};
+
+export class RHITransferCommandList {
+  public:
+    [[nodiscard]] auto GetCommands() const noexcept -> std::span<const RHICommand> {
+        return m_Commands;
+    }
+
+    /// @brief Scales a whole source mip into the intersection of the pixel rectangle and the target mip.
+    auto Blit(RHITextureView Source, RHITextureView Target, Rect<Uint64> Region) -> void;
+
+    /// @brief Blits a whole source mip into a region defined by ordered target edges in [0, 1].
+    ///
+    /// The default region covers the target mip. RHI recording rounds edges to the nearest texel boundary
+    /// and skips empty pixel rectangles.
+    auto BlitNormalized(RHITextureView Source,
+                        RHITextureView Target,
+                        Rect<Float32>  Region = {.MaxX = 1.0f, .MaxY = 1.0f}) -> void;
+
+    /// @brief Read back a texel region of a render target into a readback's backend ring.
+    auto ReadbackTexture(RHIRef<RHITexture>  Source,
+                         Uint32              SrcX,
+                         Uint32              SrcY,
+                         RHIRef<RHIReadback> Target,
+                         Uint32              SrcWidth  = 1,
+                         Uint32              SrcHeight = 1) -> void;
+
+  private:
+    std::vector<RHICommand> m_Commands = {};
+};
+
+export class RHIRayTracingCommandList {
+  public:
+    [[nodiscard]] auto GetCommands() const noexcept -> std::span<const RHICommand> {
+        return m_Commands;
+    }
+
+    auto TraceRays(Uint32 Width, Uint32 Height, Uint32 Depth = 1) -> void;
+
+  private:
+    std::vector<RHICommand> m_Commands = {};
 };
 
 } // namespace SoulEngine

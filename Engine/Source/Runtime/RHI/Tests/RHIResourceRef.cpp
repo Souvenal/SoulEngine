@@ -150,11 +150,6 @@ class MockRenderDevice final : public RHIRenderDevice {
         return Resource;
     }
 
-    [[nodiscard]] auto CreateShaderBindingSet(StringView, const RHIShaderBindingSetDesc&)
-        -> std::expected<RHIRef<RHIShaderBindingSet>, ErrorMessage> override {
-        return std::unexpected(ErrorMessage("mock shader-binding-set creation is not implemented"));
-    }
-
     [[nodiscard]] auto CreateGraphicsPipeline(StringView, const RHIGraphicsPipelineDesc&)
         -> std::expected<RHIRef<RHIGraphicsPipeline>, ErrorMessage> override {
         return std::unexpected(ErrorMessage("mock graphics-pipeline creation is not implemented"));
@@ -334,6 +329,7 @@ TEST(RHIResourceRefTest, BackendCreatePublishesReady) {
     auto Copy   = Buffer;
     EXPECT_EQ(Copy.GetState(), RHIRefState::Ready);
     EXPECT_TRUE(Copy);
+    EXPECT_TRUE((RHIBufferView{.Buffer = Copy}));
     EXPECT_NE(Copy.TryGet(), nullptr);
     EXPECT_EQ(Copy->GetName(), "Test/VertexBuffer");
 
@@ -343,6 +339,16 @@ TEST(RHIResourceRefTest, BackendCreatePublishesReady) {
     EXPECT_EQ(Device.m_VertexDestructions, 1);
 }
 
+TEST(RHIResourceRefTest, ViewsAreFalseWhileTheirResourcesAreCommitting) {
+    const RHITextureView Texture{.Texture = RHIRef<RHITexture>::Create()};
+    const RHIBufferView  Buffer{.Buffer = RHIRef<RHIBuffer>::Create()};
+
+    EXPECT_EQ(Texture.Texture.GetState(), RHIRefState::RhiCommitting);
+    EXPECT_EQ(Buffer.Buffer.GetState(), RHIRefState::RhiCommitting);
+    EXPECT_FALSE(Texture);
+    EXPECT_FALSE(Buffer);
+}
+
 TEST(RHIResourceRefTest, BackendCreationFailureReturnsError) {
     MockRenderDevice Device;
     Device.m_FailVertexBuffer = true;
@@ -350,4 +356,27 @@ TEST(RHIResourceRefTest, BackendCreationFailureReturnsError) {
     auto Result = Device.CreateBuffer("Test/VertexBuffer", RHIBufferDesc{});
     EXPECT_FALSE(Result.has_value());
     EXPECT_NE(Result.error().ToString().find("mock buffer creation failure"), String::npos);
+}
+
+TEST(RHIShaderBindingsTest, ReplacesMatchingViewAndPreservesOtherArrayElements) {
+    RHIShaderBindings Bindings;
+    Bindings.SetBuffer("resources", RHIBufferView{.Offset = 4});
+    Bindings.SetBuffer("resources", RHIBufferView{.Offset = 8}, 1);
+    Bindings.SetBuffer("resources", RHIBufferView{.Offset = 12}, 0);
+    Bindings.SetTexture("resources", {});
+    Bindings.SetTexture("resources", RHITextureView{.Usage = RHITextureUsage::Storage}, 0);
+    Bindings.SetSampler("resources", {}, 2);
+    Bindings.SetSampler("resources", {}, 2);
+    Bindings.SetTlas("resources", {}, 3);
+    Bindings.SetTlas("resources", {}, 3);
+
+    ASSERT_EQ(Bindings.GetBuffers().size(), 2U);
+    EXPECT_EQ(Bindings.GetBuffers()[0].ArrayIndex, 0U);
+    EXPECT_EQ(Bindings.GetBuffers()[0].View.Offset, 12U);
+    EXPECT_EQ(Bindings.GetBuffers()[1].ArrayIndex, 1U);
+    EXPECT_EQ(Bindings.GetBuffers()[1].View.Offset, 8U);
+    ASSERT_EQ(Bindings.GetTextures().size(), 1U);
+    EXPECT_EQ(Bindings.GetTextures().front().View.Usage, RHITextureUsage::Storage);
+    EXPECT_EQ(Bindings.GetSamplers().size(), 1U);
+    EXPECT_EQ(Bindings.GetTlas().size(), 1U);
 }
