@@ -92,3 +92,17 @@ TEST_F(YamlAssignmentTest, InvalidYamlKeepsParserErrorAndPathContext) {
     EXPECT_NE(Error.find("Caused by: "), String::npos);
     EXPECT_NE(Error.find("at line "), String::npos);
 }
+
+TEST_F(YamlAssignmentTest, DuplicateKeyKeepsNodeErrorAndPathContext) {
+    {
+        std::ofstream Output(m_FilePath);
+        Output << "text: first\ntext: second\n";
+        ASSERT_TRUE(Output.good());
+    }
+
+    const auto Document = YamlDocument::Create(m_FilePath);
+    ASSERT_FALSE(Document);
+    const auto Error = Document.error().ToString();
+    EXPECT_TRUE(Error.starts_with(Format("Error when reading '{}'", m_FilePath.string())));
+    EXPECT_NE(Error.find("Caused by: YAML mapping contains a duplicate key 'text' at line 2, column 1"), String::npos);
+}

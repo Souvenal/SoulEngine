@@ -21,6 +21,13 @@ namespace SoulEngine {
 // below, and TU-local entities cannot be named from exported code.
 class YamlParser {
   public:
+    /// @brief Parse a single native document while the input bytes remain alive.
+    [[nodiscard]] static auto Parse(const String& Source) -> std::expected<yaml_document_t, ErrorMessage> {
+        const auto Bytes =
+            std::span<const unsigned char>(reinterpret_cast<const unsigned char*>(Source.data()), Source.size());
+        return Create(Bytes).and_then(&YamlParser::LoadToDocument);
+    }
+
     [[nodiscard]] static auto Create(std::span<const unsigned char> Source) -> std::expected<YamlParser, ErrorMessage> {
         YamlParser Result = {};
         if (!yaml_parser_initialize(&Result.m_Parser))
@@ -30,23 +37,10 @@ class YamlParser {
         return Result;
     }
 
+    /// @brief Load the native document after validating the input event stream.
     [[nodiscard]] auto LoadToDocument() -> std::expected<yaml_document_t, ErrorMessage> {
-        if (auto Result = Validate(); !Result)
-            return std::unexpected(Result.error());
-
-        // The validation pass consumed the input stream and libyaml does not support rewinding or re-setting
-        // the input on a used parser, so reset it first.
-        yaml_parser_delete(&m_Parser);
-        if (!yaml_parser_initialize(&m_Parser)) {
-            m_Initialized = false;
-            return std::unexpected(ErrorMessage("Failed to re-initialize YAML parser"));
-        }
-
-        yaml_parser_set_input_string(&m_Parser, m_Source.data(), m_Source.size());
-        yaml_document_t Document = {};
-        if (!yaml_parser_load(&m_Parser, &Document))
-            return std::unexpected(ErrorMessage("Failed to load YAML document"));
-        return Document;
+        return Validate().and_then(
+            [this]() -> std::expected<yaml_document_t, ErrorMessage> { return LoadValidatedDocument(); });
     }
 
     ~YamlParser() {
@@ -73,6 +67,23 @@ class YamlParser {
 
   private:
     YamlParser() = default;
+
+    /// @brief Reset the parser and load the document from the validated input.
+    [[nodiscard]] auto LoadValidatedDocument() -> std::expected<yaml_document_t, ErrorMessage> {
+        // The validation pass consumed the input stream and libyaml does not support rewinding or re-setting
+        // the input on a used parser, so reset it first.
+        yaml_parser_delete(&m_Parser);
+        if (!yaml_parser_initialize(&m_Parser)) {
+            m_Initialized = false;
+            return std::unexpected(ErrorMessage("Failed to re-initialize YAML parser"));
+        }
+
+        yaml_parser_set_input_string(&m_Parser, m_Source.data(), m_Source.size());
+        yaml_document_t Document = {};
+        if (!yaml_parser_load(&m_Parser, &Document))
+            return std::unexpected(ErrorMessage("Failed to load YAML document"));
+        return Document;
+    }
 
     [[nodiscard]] auto Validate() -> std::expected<void, ErrorMessage> {
         yaml_parser_set_input_string(&m_Parser, m_Source.data(), m_Source.size());
@@ -317,31 +328,31 @@ export class YamlNode {
 /// mapping keys are rejected with line/column information.
 export class YamlDocument {
   public:
+    /// @brief Read a YAML file and decode it into an owned node tree.
     [[nodiscard]] static auto Create(const Path& FilePath) -> std::expected<YamlDocument, ErrorMessage> {
         const auto AddReadContext = [&FilePath](const ErrorMessage& Error) -> ErrorMessage {
             return Error.Append(Format("Error when reading '{}'", FilePath.string()));
         };
-        auto ParsedDocument = ReadFile(FilePath)
-                                  .and_then([](const String& Source) -> std::expected<yaml_document_t, ErrorMessage> {
-                                      const auto Bytes = std::span<const unsigned char>(
-                                          reinterpret_cast<const unsigned char*>(Source.data()), Source.size());
-                                      return YamlParser::Create(Bytes).and_then(&YamlParser::LoadToDocument);
-                                  })
-                                  .transform_error(AddReadContext);
-        if (!ParsedDocument)
-            return std::unexpected(std::move(ParsedDocument.error()));
-
-        YamlDocument Document = {};
-        const auto*  Root     = yaml_document_get_root_node(&ParsedDocument.value());
-        if (!Root)
-            return std::unexpected(ErrorMessage("YAML document is empty"));
-        const auto RootId   = static_cast<int>(Root - ParsedDocument->nodes.start) + 1;
-        auto       RootNode = YamlNode::Create(&ParsedDocument.value(), RootId);
-        yaml_document_delete(&ParsedDocument.value());
-        if (!RootNode)
-            return std::unexpected(AddReadContext(RootNode.error()));
-        Document.m_Root = std::move(RootNode.value());
-        return Document;
+        const auto DecodeRoot =
+            [&AddReadContext](yaml_document_t&& Native) -> std::expected<UPtr<YamlNode>, ErrorMessage> {
+            // libyaml releases the document contents while the struct itself stays in the expected.
+            const std::unique_ptr<yaml_document_t, decltype(&yaml_document_delete)> Contents(&Native,
+                                                                                             yaml_document_delete);
+            const auto* Root = yaml_document_get_root_node(Contents.get());
+            if (!Root)
+                return std::unexpected(ErrorMessage("YAML document is empty"));
+            const auto RootId = static_cast<int>(Root - Contents->nodes.start) + 1;
+            return YamlNode::Create(Contents.get(), RootId).transform_error(AddReadContext);
+        };
+        return ReadFile(FilePath)
+            .and_then(&YamlParser::Parse)
+            .transform_error(AddReadContext)
+            .and_then(DecodeRoot)
+            .transform([](UPtr<YamlNode> Root) -> YamlDocument {
+                YamlDocument Document = {};
+                Document.m_Root       = std::move(Root);
+                return Document;
+            });
     }
 
     YamlDocument()                                       = default;

@@ -182,8 +182,6 @@ auto VulkanRenderDevice::BeginFrame() -> std::expected<void, ErrorMessage> {
     return {};
 }
 
-namespace {
-
 /// @brief Publish a newly created resource in the Ready state.
 template <typename T>
 [[nodiscard]] auto PublishReadyResource(UPtr<T> Payload) -> std::expected<RHIRef<T>, ErrorMessage> {
@@ -192,8 +190,6 @@ template <typename T>
         return std::unexpected(std::move(Result.error()));
     return Resource;
 }
-
-} // namespace
 
 auto VulkanRenderDevice::CreateReadback(StringView Name, Uint64 SizeBytes)
     -> std::expected<RHIRef<RHIReadback>, ErrorMessage> {
