@@ -318,19 +318,18 @@ export class YamlNode {
 export class YamlDocument {
   public:
     [[nodiscard]] static auto Create(const Path& FilePath) -> std::expected<YamlDocument, ErrorMessage> {
-        const auto Source = ReadFile(FilePath);
-        if (!Source)
-            return std::unexpected(Source.error().Append(Format("Error when reading '{}'", FilePath.string())));
-
-        const auto Bytes =
-            std::span<const unsigned char>(reinterpret_cast<const unsigned char*>(Source->data()), Source->size());
-        auto Parser = YamlParser::Create(Bytes);
-        if (!Parser)
-            return std::unexpected(Parser.error().Append(Format("Error when reading '{}'", FilePath.string())));
-
-        auto ParsedDocument = Parser->LoadToDocument();
+        const auto AddReadContext = [&FilePath](const ErrorMessage& Error) -> ErrorMessage {
+            return Error.Append(Format("Error when reading '{}'", FilePath.string()));
+        };
+        auto ParsedDocument = ReadFile(FilePath)
+                                  .and_then([](const String& Source) -> std::expected<yaml_document_t, ErrorMessage> {
+                                      const auto Bytes = std::span<const unsigned char>(
+                                          reinterpret_cast<const unsigned char*>(Source.data()), Source.size());
+                                      return YamlParser::Create(Bytes).and_then(&YamlParser::LoadToDocument);
+                                  })
+                                  .transform_error(AddReadContext);
         if (!ParsedDocument)
-            return std::unexpected(ParsedDocument.error().Append(Format("Error when reading '{}'", FilePath.string())));
+            return std::unexpected(std::move(ParsedDocument.error()));
 
         YamlDocument Document = {};
         const auto*  Root     = yaml_document_get_root_node(&ParsedDocument.value());
@@ -340,7 +339,7 @@ export class YamlDocument {
         auto       RootNode = YamlNode::Create(&ParsedDocument.value(), RootId);
         yaml_document_delete(&ParsedDocument.value());
         if (!RootNode)
-            return std::unexpected(RootNode.error().Append(Format("Error when reading '{}'", FilePath.string())));
+            return std::unexpected(AddReadContext(RootNode.error()));
         Document.m_Root = std::move(RootNode.value());
         return Document;
     }
