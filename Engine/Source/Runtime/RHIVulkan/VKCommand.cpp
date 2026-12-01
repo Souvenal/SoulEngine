@@ -270,7 +270,7 @@ template <typename TRegion>
     Rect<Uint64> Pixels    = {};
 
     // Resolve the destination against the selected mip at RHI recording time.
-    if constexpr (std::same_as<TRegion, Rect<Uint64>>) {
+    if constexpr (std::is_same_v<TRegion, Rect<Uint64>>) {
         Pixels      = Destination;
         Pixels.MaxX = (std::min<Uint64>)(Destination.MaxX, DstWidth);
         Pixels.MaxY = (std::min<Uint64>)(Destination.MaxY, DstHeight);

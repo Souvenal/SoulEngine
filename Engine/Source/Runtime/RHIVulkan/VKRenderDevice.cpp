@@ -580,7 +580,7 @@ auto VulkanRenderDevice::Execute(RenderResult& Result) -> std::expected<void, Er
                     return {};
                 };
 
-                if constexpr (std::same_as<PayloadType, RHITransferPassPayload>) {
+                if constexpr (std::is_same_v<PayloadType, RHITransferPassPayload>) {
                     VulkanTransferCmdVisitor Visitor{*SecBuf};
                     return RecordCommands(Visitor);
                 } else {
@@ -588,13 +588,13 @@ auto VulkanRenderDevice::Execute(RenderResult& Result) -> std::expected<void, Er
                     if (!Pipeline)
                         return std::unexpected(ErrorMessage("Pass pipeline is not ready"));
 
-                    if constexpr (std::same_as<PayloadType, RHIGraphicsPassPayload>) {
+                    if constexpr (std::is_same_v<PayloadType, RHIGraphicsPassPayload>) {
                         return VulkanGraphicsCmdVisitor::Create(static_cast<VulkanGraphicsPipeline&>(*Pipeline),
                                                                 Payload.Bindings,
                                                                 Payload.Attachments,
                                                                 *SecBuf)
                             .and_then(RecordCommands);
-                    } else if constexpr (std::same_as<PayloadType, RHIComputePassPayload>) {
+                    } else if constexpr (std::is_same_v<PayloadType, RHIComputePassPayload>) {
                         return VulkanComputeCmdVisitor::Create(
                                    static_cast<VulkanComputePipeline&>(*Pipeline), Payload.Bindings, *SecBuf)
                             .and_then(RecordCommands);
