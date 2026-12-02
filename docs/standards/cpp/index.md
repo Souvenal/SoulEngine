@@ -9,7 +9,7 @@ Read this index for every C++ change. Follow every matching topic below before e
 - Do not write raw `new` or `delete`. Use `UPtr<T>` for sole ownership and `SPtr<T>` for shared ownership. Raw pointers are non-owning observers. C API allocation belongs in an RAII wrapper with a `// NOLINT-RAW-MEM` explanation.
 - Use project aliases from `Core:Util.Types`. `UPtr<T>` and `SPtr<T>` are enforced; `Int32`, `String`, `StringView`, and `ErrorMessage` are preferred.
 - Use aggregate initialization (`MyStruct{ .Field = Value }`) for structs. Use `= {}` when every field keeps its default.
-- Apply trailing return types to free functions, non-constructor/non-destructor members, operators, and lambdas.
+- Apply trailing return types to free functions, non-constructor/non-destructor members, operators, and lambdas. Follow [Error handling](error-handling.md#composing-results) for monadic `std::expected` callbacks.
 - Prefix non-static `class` data members with `m_`; struct and static data members have no prefix. Give `bool` members an `Is` prefix.
 - Define each function once. Ordinary non-template module members may be declared in an interface and defined once in its attached implementation unit. Mutually recursive free functions may use a documented `ALLOW-FWD-RECURSION` declaration.
 - Write data-member defaults at the declaration site. Use constructor initializer lists for infallible value assignment and dependency injection.
@@ -31,7 +31,7 @@ Read this index for every C++ change. Follow every matching topic below before e
 | Explicit error returns | Fallible functions | Code generation / review |
 | `-fno-rtti` | All code | Compiler flag |
 | No raw `new` / `delete` | All code | Review |
-| Trailing return types | Functions except ctor/dtor | Review |
+| Trailing return types | Functions except ctor/dtor and the lambda exceptions in [Error handling](error-handling.md#composing-results) | Review |
 | One definition | All functions | Review |
 | `m_` prefix | `class` non-static members | Review |
 | Aggregate initialization | Structs | Review |

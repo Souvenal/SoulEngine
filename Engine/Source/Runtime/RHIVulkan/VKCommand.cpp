@@ -59,9 +59,8 @@ template <typename TPipeline>
                                           const vk::raii::CommandBuffer& Buf,
                                           vk::PipelineBindPoint BindPoint) -> std::expected<void, ErrorMessage> {
     return Pipeline.PrepareBindings(Bindings)
-        .transform_error(
-            [](const ErrorMessage& Error) -> ErrorMessage { return Error.Append("Failed to prepare shader bindings"); })
-        .transform([&](const VulkanPipelineBindings& State) -> void {
+        .transform_error([](const ErrorMessage& Error) { return Error.Append("Failed to prepare shader bindings"); })
+        .transform([&](const VulkanPipelineBindings& State) {
             Buf.bindPipeline(BindPoint, Pipeline.Get());
             BindShaderParameters(Buf, BindPoint, State);
         });
@@ -159,7 +158,7 @@ auto VulkanGraphicsCmdVisitor::Create(VulkanGraphicsPipeline&       Pipeline,
     // Bind the pipeline before starting the rendering scope owned by the visitor.
     return PrepareAndBindPipeline(Pipeline, Bindings, Buf, vk::PipelineBindPoint::eGraphics)
         .and_then([&]() -> std::expected<void, ErrorMessage> { return BeginRendering(Buf, Pipeline, Attachments); })
-        .transform([&Buf]() -> VulkanGraphicsCmdVisitor { return VulkanGraphicsCmdVisitor(Buf); });
+        .transform([&Buf] { return VulkanGraphicsCmdVisitor(Buf); });
 }
 
 auto VulkanGraphicsCmdVisitor::operator()(const RHISetViewportCmd& Cmd) -> void {
@@ -202,8 +201,9 @@ auto VulkanComputeCmdVisitor::Create(VulkanComputePipeline&   Pipeline,
                                      const RHIShaderBindings& Bindings,
                                      vk::raii::CommandBuffer& Buf)
     -> std::expected<VulkanComputeCmdVisitor, ErrorMessage> {
-    return PrepareAndBindPipeline(Pipeline, Bindings, Buf, vk::PipelineBindPoint::eCompute)
-        .transform([&Buf]() -> VulkanComputeCmdVisitor { return VulkanComputeCmdVisitor(Buf); });
+    return PrepareAndBindPipeline(Pipeline, Bindings, Buf, vk::PipelineBindPoint::eCompute).transform([&Buf] {
+        return VulkanComputeCmdVisitor(Buf);
+    });
 }
 
 auto VulkanComputeCmdVisitor::operator()(const RHIDispatchCmd& Cmd) -> void {
@@ -215,8 +215,7 @@ auto VulkanRayTracingCmdVisitor::Create(VulkanRayTracingPipeline& Pipeline,
                                         vk::raii::CommandBuffer&  Buf)
     -> std::expected<VulkanRayTracingCmdVisitor, ErrorMessage> {
     return PrepareAndBindPipeline(Pipeline, Bindings, Buf, vk::PipelineBindPoint::eRayTracingKHR)
-        .transform(
-            [&Buf, &Pipeline]() -> VulkanRayTracingCmdVisitor { return VulkanRayTracingCmdVisitor(Buf, Pipeline); });
+        .transform([&Buf, &Pipeline] { return VulkanRayTracingCmdVisitor(Buf, Pipeline); });
 }
 
 auto VulkanRayTracingCmdVisitor::operator()(const RHITraceRaysCmd& Cmd) -> void {

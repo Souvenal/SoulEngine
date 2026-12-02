@@ -301,7 +301,7 @@ YamlNode::YamlNode(Mapping Value) : m_Value(std::move(Value)) {}
 YamlNode::YamlNode(Sequence Value) : m_Value(std::move(Value)) {}
 
 [[nodiscard]] auto YamlDocument::Create(const Path& FilePath) -> std::expected<YamlDocument, ErrorMessage> {
-    const auto AddReadContext = [&FilePath](const ErrorMessage& Error) -> ErrorMessage {
+    const auto AddReadContext = [&FilePath](const ErrorMessage& Error) {
         return Error.Append(Format("Error when reading '{}'", FilePath.string()));
     };
     const auto DecodeRoot = [&AddReadContext](yaml_document_t&& Native) -> std::expected<UPtr<YamlNode>, ErrorMessage> {
@@ -317,7 +317,7 @@ YamlNode::YamlNode(Sequence Value) : m_Value(std::move(Value)) {}
         .and_then(&YamlParser::Parse)
         .transform_error(AddReadContext)
         .and_then(DecodeRoot)
-        .transform([](UPtr<YamlNode> Root) -> YamlDocument {
+        .transform([](UPtr<YamlNode> Root) {
             YamlDocument Document = {};
             Document.m_Root       = std::move(Root);
             return Document;

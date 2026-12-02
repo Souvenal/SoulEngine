@@ -424,7 +424,7 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
         .and_then([VertexEntryPoint]() -> std::expected<std::vector<ShaderVertexInputAttribute>, ErrorMessage> {
             return ExtractVertexInputs(VertexEntryPoint);
         })
-        .transform([&](std::vector<ShaderVertexInputAttribute>&& VertexInputs) -> ShaderReflection {
+        .transform([&](std::vector<ShaderVertexInputAttribute>&& VertexInputs) {
             return ShaderReflection{
                 .BindingSets             = std::move(BindingSets),
                 .PushConstants           = std::move(PushConstants),
