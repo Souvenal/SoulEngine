@@ -59,7 +59,7 @@ Multi-context — root `GLOSSARY-MAP.md` indexes one `GLOSSARY.md` per module; A
 
 ## Coding Specs
 
-For code work and review, use [`CODING_STANDARDS.md`](CODING_STANDARDS.md), the index to the per-language specs consumed by /code-review. Before writing or modifying any comment, read [`docs/standards/comments.md`](docs/standards/comments.md); its mechanical rules are enforced by `Tools/check_comments.py`.
+Before editing or reviewing code, follow the reading steps in [`CODING_STANDARDS.md`](CODING_STANDARDS.md).
 
 ## Code Editing Rules
 

@@ -1,6 +1,6 @@
 # C++ Modules
 
-Read this document when creating, splitting, exporting, or moving a C++ module or partition.
+These rules apply to every edit in a named C++ module, including helpers and function bodies in existing implementation units.
 
 ## Rules
 
