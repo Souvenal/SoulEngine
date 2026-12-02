@@ -13,27 +13,34 @@ namespace SoulEngine {
 UPtr<Application> g_CurrentApplication = nullptr;
 
 [[nodiscard]] auto Application::Create(StringView Name) -> std::expected<UPtr<Application>, ErrorMessage> {
-    auto App = ApplicationFactory::Get().Create(Name);
-    if (!App) {
-        String Supported;
-        auto   Names = ApplicationFactory::Get().Keys();
-        for (std::size_t i = 0; i < Names.size(); ++i) {
-            if (i > 0)
-                Supported += ", ";
-            Supported += Names[i];
+    const auto CreateCandidate = [Name]() -> std::expected<UPtr<Application>, ErrorMessage> {
+        auto App = ApplicationFactory::Get().Create(Name);
+        if (!App) {
+            String Supported;
+            auto   Names = ApplicationFactory::Get().Keys();
+            for (std::size_t i = 0; i < Names.size(); ++i) {
+                if (i > 0)
+                    Supported += ", ";
+                Supported += Names[i];
+            }
+            return std::unexpected(ErrorMessage(Format("Unknown application: '{}'. Available: {}", Name, Supported)));
         }
-        return std::unexpected(ErrorMessage(Format("Unknown application: '{}'. Available: {}", Name, Supported)));
-    }
-    App->m_Name          = String(Name);
-    App->m_RootDirectory = (EnginePaths::Get().ApplicationsRootDirPath() / Name).lexically_normal();
-    const auto ScenePath = App->m_RootDirectory / "Scene.yaml";
-    auto       Loaded    = Scene::LoadFromFile(ScenePath);
-    if (!Loaded)
-        return std::unexpected(Loaded.error().Append("Default Scene document load failed"));
-    App->m_Scene = std::move(Loaded->first);
-    for (const auto& Warning : Loaded->second.Warnings)
-        LogWarning("Default Scene warning at '{}': {}", Warning.Location, Warning.Message);
-    return App;
+        App->m_Name          = String(Name);
+        App->m_RootDirectory = (EnginePaths::Get().ApplicationsRootDirPath() / Name).lexically_normal();
+        return App;
+    };
+    const auto LoadDefaultScene = [](UPtr<Application> App) -> std::expected<UPtr<Application>, ErrorMessage> {
+        const auto ScenePath = App->m_RootDirectory / "Scene.yaml";
+        auto       Loaded    = Scene::LoadFromFile(ScenePath).transform_error(
+            [](const ErrorMessage& Error) { return Error.Append("Default Scene document load failed"); });
+        if (!Loaded)
+            return std::unexpected(std::move(Loaded.error()));
+        App->m_Scene = std::move(Loaded->first);
+        for (const auto& Warning : Loaded->second.Warnings)
+            LogWarning("Default Scene warning at '{}': {}", Warning.Location, Warning.Message);
+        return App;
+    };
+    return CreateCandidate().and_then(LoadDefaultScene);
 }
 
 /// @brief Open an application immediately, preserving the current application
