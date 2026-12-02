@@ -54,6 +54,11 @@ export class VulkanPipelineLayout final {
   private:
     explicit VulkanPipelineLayout(VulkanDescriptorManager& Descriptors) : m_Descriptors(Descriptors) {}
 
+    /// @brief Validate and acquire descriptor sets after resolving the push constants.
+    [[nodiscard]] auto PrepareDescriptorBindings(const RHIShaderBindings&             Bindings,
+                                                 std::vector<VulkanPushConstantWrite> PushConstants) const
+        -> std::expected<VulkanPipelineBindings, ErrorMessage>;
+
     VulkanDescriptorManager&               m_Descriptors;
     ShaderReflection                       m_Reflection     = {};
     vk::ShaderStageFlags                   m_Stages         = {};

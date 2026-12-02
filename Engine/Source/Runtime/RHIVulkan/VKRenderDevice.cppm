@@ -197,9 +197,9 @@ export class VulkanRenderDevice final : public RHIRenderDevice {
     template <typename T, typename CreateFn>
     [[nodiscard]] auto EnqueueResourceCreation(CreateFn&& Create) -> std::expected<RHIRef<T>, ErrorMessage> {
         auto Resource = RHIRef<T>::Create();
-        if (auto Result = EnqueueResourceCreation(Resource, std::forward<CreateFn>(Create)); !Result)
-            return std::unexpected(Result.error());
-        return Resource;
+        return EnqueueResourceCreation(Resource, std::forward<CreateFn>(Create)).transform([&Resource] {
+            return std::move(Resource);
+        });
     }
     [[nodiscard]] auto RecordImGuiPresentationOverlay(vk::raii::CommandBuffer&           Buf,
                                                       const RHIImGuiPresentationOverlay& Overlay)

@@ -382,14 +382,20 @@ auto VulkanPipelineLayout::Get() const -> vk::PipelineLayout {
 auto VulkanPipelineLayout::PrepareBindings(const RHIShaderBindings& Bindings) const
     -> std::expected<VulkanPipelineBindings, ErrorMessage> {
     // Resolve push constants up front so invalid byte ranges fail before borrowing any sets.
-    auto PushConstants = ResolveVulkanPushConstants(m_Reflection, Bindings);
-    if (!PushConstants)
-        return std::unexpected(std::move(PushConstants.error()));
+    return ResolveVulkanPushConstants(m_Reflection, Bindings)
+        .and_then([&](std::vector<VulkanPushConstantWrite>&& PushConstants)
+                      -> std::expected<VulkanPipelineBindings, ErrorMessage> {
+            return PrepareDescriptorBindings(Bindings, std::move(PushConstants));
+        });
+}
 
+auto VulkanPipelineLayout::PrepareDescriptorBindings(const RHIShaderBindings&             Bindings,
+                                                     std::vector<VulkanPushConstantWrite> PushConstants) const
+    -> std::expected<VulkanPipelineBindings, ErrorMessage> {
     VulkanPipelineBindings State{
         .Layout        = Get(),
         .Stages        = m_Stages,
-        .PushConstants = std::move(*PushConstants),
+        .PushConstants = std::move(PushConstants),
     };
     std::vector<VulkanDescriptorWriteBatch> Batches(m_SetLayouts.size());
     // Resolve names from reflection and check each resource before accessing its native object.

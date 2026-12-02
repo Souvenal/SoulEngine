@@ -13,15 +13,15 @@ auto main(int argc, char* argv[]) -> int {
 
     EngineLoop GEngineLoop;
 
-    if (auto R = GEngineLoop.PreInit(CmdLineArgs); !R) {
-        LogError("{}", R.error().ToString());
-        LogInfo("Engine exited after `PreInit`");
-        return 1;
-    }
-
-    if (auto R = GEngineLoop.Init(); !R) {
-        LogError("{}", R.error().ToString());
-        LogInfo("Engine exited after `Init`");
+    StringView Stage = "PreInit";
+    const auto Init  = [&]() -> std::expected<void, ErrorMessage> {
+        Stage = "Init";
+        return GEngineLoop.Init();
+    };
+    const auto Startup = GEngineLoop.PreInit(CmdLineArgs).and_then(Init);
+    if (!Startup) {
+        LogError("{}", Startup.error().ToString());
+        LogInfo("Engine exited after `{}`", Stage);
         return 1;
     }
 

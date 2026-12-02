@@ -15,14 +15,16 @@ namespace SoulEngine {
 
 auto VulkanStagingBelt::Create(const VulkanResourceContext& Context, Uint64 InitialCapacity)
     -> std::expected<VulkanStagingBelt, ErrorMessage> {
-    auto Ring = VulkanRingBuffer::Create(
-        Context, "Internal/Buffer/StagingRing", vk::BufferUsageFlagBits::eTransferSrc, InitialCapacity);
-    if (!Ring)
-        return std::unexpected(Ring.error().Append("VulkanStagingBelt: staging ring creation failed"));
-    VulkanStagingBelt Belt;
-    Belt.m_Context = &Context;
-    Belt.m_Ring    = std::move(*Ring);
-    return Belt;
+    return VulkanRingBuffer::Create(
+               Context, "Internal/Buffer/StagingRing", vk::BufferUsageFlagBits::eTransferSrc, InitialCapacity)
+        .transform_error(
+            [](const ErrorMessage& Error) { return Error.Append("VulkanStagingBelt: staging ring creation failed"); })
+        .transform([&Context](VulkanRingBuffer&& Ring) {
+            VulkanStagingBelt Belt;
+            Belt.m_Context = &Context;
+            Belt.m_Ring    = std::move(Ring);
+            return Belt;
+        });
 }
 
 auto VulkanStagingBelt::EnqueueBufferUpload(StringView                 Name,

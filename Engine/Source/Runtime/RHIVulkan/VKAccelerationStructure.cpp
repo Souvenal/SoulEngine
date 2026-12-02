@@ -280,31 +280,35 @@ auto VulkanAccelerationStructureManager::Shutdown() -> void {
     m_IsRayTracingEnabled = false;
 }
 
+/// @brief Create and publish the native payload, recording creation failure on the pending reference.
+template <typename T, typename TCreate>
+[[nodiscard]] auto CreateAccelerationResource(TCreate Create) -> std::expected<RHIRef<T>, ErrorMessage> {
+    auto Resource = RHIRef<T>::Create();
+    auto Payload  = Create();
+    if (!Payload)
+        Resource.MarkFailed(Payload.error());
+
+    const auto Publish = [&Resource](UPtr<T> Native) -> std::expected<void, ErrorMessage> {
+        return Resource.Publish(std::move(Native), RHIRefState::Ready);
+    };
+    return std::move(Payload).and_then(Publish).transform([&Resource] { return std::move(Resource); });
+}
+
 auto VulkanAccelerationStructureManager::CreateBlas(StringView                                     Name,
                                                     const RHIBottomLevelAccelerationStructureDesc& Desc)
     -> std::expected<RHIRef<RHIBottomLevelAccelerationStructure>, ErrorMessage> {
-    auto Resource = RHIRef<RHIBottomLevelAccelerationStructure>::Create();
-    auto Result   = VulkanBottomLevelAccelerationStructure::Create(*m_Context, Name, Desc);
-    if (!Result) {
-        Resource.MarkFailed(Result.error());
-        return std::unexpected(Result.error());
-    }
-    if (auto Publish = Resource.Publish(std::move(*Result), RHIRefState::Ready); !Publish)
-        return std::unexpected(Publish.error());
-    return Resource;
+    return CreateAccelerationResource<RHIBottomLevelAccelerationStructure>(
+        [&]() -> std::expected<UPtr<RHIBottomLevelAccelerationStructure>, ErrorMessage> {
+            return VulkanBottomLevelAccelerationStructure::Create(*m_Context, Name, Desc);
+        });
 }
 
 auto VulkanAccelerationStructureManager::CreateTlas(StringView Name, const RHITopLevelAccelerationStructureDesc& Desc)
     -> std::expected<RHIRef<RHITopLevelAccelerationStructure>, ErrorMessage> {
-    auto Resource = RHIRef<RHITopLevelAccelerationStructure>::Create();
-    auto Result   = VulkanTopLevelAccelerationStructure::Create(*m_Context, Name, Desc);
-    if (!Result) {
-        Resource.MarkFailed(Result.error());
-        return std::unexpected(Result.error());
-    }
-    if (auto Publish = Resource.Publish(std::move(*Result), RHIRefState::Ready); !Publish)
-        return std::unexpected(Publish.error());
-    return Resource;
+    return CreateAccelerationResource<RHITopLevelAccelerationStructure>(
+        [&]() -> std::expected<UPtr<RHITopLevelAccelerationStructure>, ErrorMessage> {
+            return VulkanTopLevelAccelerationStructure::Create(*m_Context, Name, Desc);
+        });
 }
 
 auto VulkanAccelerationStructureManager::BuildBlas(RHIRef<RHIBottomLevelAccelerationStructure> Blas)
