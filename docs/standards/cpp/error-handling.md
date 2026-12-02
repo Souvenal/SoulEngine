@@ -15,6 +15,7 @@ Read this document when a function can fail, when forwarding an `ErrorMessage`, 
 - Use `and_then` when success feeds another fallible step. Give names to shared steps such as publishing a newly created resource.
 - Use `transform` when a successful result is enough to construct the return value. Use `transform_error` when a group of operations shares the same diagnostic context. Attach step-specific context before chaining the next operation.
 - Write an explicit trailing return type for `and_then` lambdas. Let the compiler deduce the return type of `transform` and `transform_error` lambdas.
+- Keep `transform` and `transform_error` focused on constructing a value or error. Local construction and ownership transfers belong in the mapping. Give observable effects, such as recording commands or submitting work, named steps.
 - Use `or_else` for fallbacks that can return a usable value. Use an explicit branch when the failure path performs cleanup, applies a recovery policy, or decides whether the caller should continue.
 - Keep early returns when a chain would add lambda wrappers around straightforward branches, obscure the lifetimes of intermediate resources, or hide validation and state transitions.
 

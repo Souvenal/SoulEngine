@@ -207,6 +207,20 @@ namespace SoulEngine {
     return std::vector<Uint32>(Begin, Begin + Count);
 }
 
+/// @brief Retain the linked program for reflection and generate its target code.
+[[nodiscard]] auto LinkProgramAndGetCode(slang::ISession*                  Session,
+                                         std::span<slang::IComponentType*> Components,
+                                         Slang::ComPtr<slang::IBlob>&      DiagBlob)
+    -> std::expected<std::pair<Slang::ComPtr<slang::IComponentType>, std::vector<Uint32>>, ErrorMessage> {
+    const auto GenerateCode = [&DiagBlob](Slang::ComPtr<slang::IComponentType>&& Linked)
+        -> std::expected<std::pair<Slang::ComPtr<slang::IComponentType>, std::vector<Uint32>>, ErrorMessage> {
+        return GetTargetCode(Linked.get(), DiagBlob).transform([&Linked](std::vector<Uint32>&& Code) {
+            return std::pair{std::move(Linked), std::move(Code)};
+        });
+    };
+    return ComposeAndLink(Session, Components, DiagBlob).and_then(GenerateCode);
+}
+
 [[nodiscard]] auto SlangBackend::CompileGraphics(const GraphicsCompileDesc& Desc)
     -> std::expected<ShaderGraphicsProgram, ErrorMessage> {
     if (!m_bInitialized)
@@ -259,15 +273,12 @@ namespace SoulEngine {
     Components.push_back(VertexEntryPoint->get());
     Components.push_back(FragmentEntryPoint->get());
 
-    auto Linked = ComposeAndLink(Session->get(), Components, DiagBlob);
-    if (!Linked)
-        return std::unexpected(std::move(Linked.error()));
+    auto Program = LinkProgramAndGetCode(Session->get(), Components, DiagBlob);
+    if (!Program)
+        return std::unexpected(std::move(Program.error()));
 
-    auto Code = GetTargetCode(Linked->get(), DiagBlob);
-    if (!Code)
-        return std::unexpected(std::move(Code.error()));
-
-    auto* Layout = (*Linked)->getLayout(0);
+    auto& [Linked, Code] = *Program;
+    auto* Layout         = Linked->getLayout(0);
     if (!Layout)
         return std::unexpected(ErrorMessage("Compiled graphics shader is missing linked reflection layout"));
 
@@ -298,7 +309,7 @@ namespace SoulEngine {
     }
 
     return ShaderGraphicsProgram{
-        .Code                   = std::move(*Code),
+        .Code                   = std::move(Code),
         .VertexEntryPointName   = std::move(VertexEntryPointName),
         .FragmentEntryPointName = std::move(FragmentEntryPointName),
         .Reflection             = std::move(*PipelineReflection),
@@ -335,15 +346,12 @@ namespace SoulEngine {
     Components.push_back(*Module);
     Components.push_back(EntryPoint->get());
 
-    auto Linked = ComposeAndLink(Session->get(), Components, DiagBlob);
-    if (!Linked)
-        return std::unexpected(std::move(Linked.error()));
+    auto Program = LinkProgramAndGetCode(Session->get(), Components, DiagBlob);
+    if (!Program)
+        return std::unexpected(std::move(Program.error()));
 
-    auto Code = GetTargetCode(Linked->get(), DiagBlob);
-    if (!Code)
-        return std::unexpected(std::move(Code.error()));
-
-    auto* Layout = (*Linked)->getLayout(0);
+    auto& [Linked, Code] = *Program;
+    auto* Layout         = Linked->getLayout(0);
     if (!Layout)
         return std::unexpected(ErrorMessage("Compiled compute shader is missing linked reflection layout"));
 
@@ -360,7 +368,7 @@ namespace SoulEngine {
         return std::unexpected(PipelineReflection.error().Append("Failed to build compute pipeline reflection"));
 
     return ShaderComputeProgram{
-        .Code                  = std::move(*Code),
+        .Code                  = std::move(Code),
         .ComputeEntryPointName = String(EntryInfo->getName()),
         .Reflection            = std::move(*PipelineReflection),
     };
@@ -520,15 +528,12 @@ namespace SoulEngine {
     for (const auto& Entry : Entries)
         Components.push_back(Entry.EntryPoint.get());
 
-    auto Linked = ComposeAndLink(Session->get(), Components, DiagBlob);
-    if (!Linked)
-        return std::unexpected(std::move(Linked.error()));
+    auto Program = LinkProgramAndGetCode(Session->get(), Components, DiagBlob);
+    if (!Program)
+        return std::unexpected(std::move(Program.error()));
 
-    auto Code = GetTargetCode(Linked->get(), DiagBlob);
-    if (!Code)
-        return std::unexpected(std::move(Code.error()));
-
-    auto* Layout = (*Linked)->getLayout(0);
+    auto& [Linked, Code] = *Program;
+    auto* Layout         = Linked->getLayout(0);
     if (!Layout)
         return std::unexpected(ErrorMessage("Compiled ray-tracing shader is missing linked reflection layout"));
 
@@ -599,7 +604,7 @@ namespace SoulEngine {
         return std::unexpected(PipelineReflection.error().Append("Failed to build ray-tracing pipeline reflection"));
 
     return ShaderRayTracingProgram{
-        .Code                        = std::move(*Code),
+        .Code                        = std::move(Code),
         .RayGenerationEntryPointName = std::move(*RayGenerationName),
         .MissEntryPointNames         = std::move(MissNames),
         .HitGroups                   = std::move(ProgramHitGroups),
