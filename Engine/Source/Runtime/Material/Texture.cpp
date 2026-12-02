@@ -34,31 +34,40 @@ auto TextureDataLoader::operator()(const Path& AssetPath) const -> result_type {
     std::vector<Uint8> PixelData(Pixels, Pixels + PixelByteCount);
     stbi_image_free(Pixels);
 
-    auto Texture = RHIRenderDevice::Get().CreateTexture(NormalizedPath.string(),
-                                                        RHITextureDesc{
-                                                            .Width       = static_cast<Uint32>(Width),
-                                                            .Height      = static_cast<Uint32>(Height),
-                                                            .Format      = RHIFormat::R8G8B8A8_UNORM,
-                                                            .Usage       = RHITextureUsage::Sampled,
-                                                            .MemoryUsage = RHIMemoryUsage::GpuOnly,
-                                                            .Channels    = 4,
-                                                        });
-    if (!Texture) {
-        LogWarning("TextureDataLoader: failed to create RHI texture '{}': {}",
-                   NormalizedPath.string(),
-                   Texture.error().ToString());
-        return nullptr;
-    }
-    if (auto R = RHIRenderDevice::Get().UploadTexture(*Texture, std::as_bytes(std::span{PixelData})); !R) {
-        LogWarning(
-            "TextureDataLoader: failed to upload RHI texture '{}': {}", NormalizedPath.string(), R.error().ToString());
-        return nullptr;
-    }
-
-    return std::make_shared<TextureData>(TextureData{
-        .AssetPath = NormalizedPath,
-        .Texture   = std::move(*Texture),
+    auto&      Device = RHIRenderDevice::Get();
+    const auto Create = [&]() -> std::expected<RHIRef<RHITexture>, ErrorMessage> {
+        auto Texture = Device.CreateTexture(NormalizedPath.string(),
+                                            RHITextureDesc{
+                                                .Width       = static_cast<Uint32>(Width),
+                                                .Height      = static_cast<Uint32>(Height),
+                                                .Format      = RHIFormat::R8G8B8A8_UNORM,
+                                                .Usage       = RHITextureUsage::Sampled,
+                                                .MemoryUsage = RHIMemoryUsage::GpuOnly,
+                                                .Channels    = 4,
+                                            });
+        if (!Texture)
+            LogWarning("TextureDataLoader: failed to create RHI texture '{}': {}",
+                       NormalizedPath.string(),
+                       Texture.error().ToString());
+        return Texture;
+    };
+    const auto Upload = [&](RHIRef<RHITexture> Texture) -> std::expected<RHIRef<RHITexture>, ErrorMessage> {
+        auto Uploaded = Device.UploadTexture(Texture, std::as_bytes(std::span{PixelData}));
+        if (!Uploaded) {
+            LogWarning("TextureDataLoader: failed to upload RHI texture '{}': {}",
+                       NormalizedPath.string(),
+                       Uploaded.error().ToString());
+            return std::unexpected(std::move(Uploaded.error()));
+        }
+        return Texture;
+    };
+    auto Result = Create().and_then(Upload).transform([&NormalizedPath](RHIRef<RHITexture>&& Texture) {
+        return std::make_shared<TextureData>(TextureData{
+            .AssetPath = NormalizedPath,
+            .Texture   = std::move(Texture),
+        });
     });
+    return std::move(Result).value_or(nullptr);
 }
 
 } // namespace SoulEngine

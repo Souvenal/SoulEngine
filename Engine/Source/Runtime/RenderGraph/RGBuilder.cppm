@@ -395,38 +395,40 @@ export class RenderGraphBuilder {
 
         Node.CompilePayload =
             [Params = std::move(In)](RGPipelineRef Pipeline) -> std::expected<RHIPassPayload, ErrorMessage> {
-            auto Commands = TPass::Record(Params);
-            if (!Commands)
-                return std::unexpected(std::move(Commands.error()));
-
             if constexpr (TPass::Type == RHIPassType::Transfer) {
-                return RHITransferPassPayload{.Commands = std::move(*Commands)};
+                return TPass::Record(Params).transform([](typename Traits::CommandList&& Commands) {
+                    return RHIPassPayload{RHITransferPassPayload{.Commands = std::move(Commands)}};
+                });
             } else {
-                auto* Ready = std::get_if<RHIRef<typename Traits::Pipeline>>(&Pipeline);
-                if (!Ready || !*Ready)
-                    return std::unexpected(ErrorMessage("Pipeline is unavailable after the readiness check"));
+                const auto BuildPayload =
+                    [&](typename Traits::CommandList&& Commands) -> std::expected<RHIPassPayload, ErrorMessage> {
+                    auto* Ready = std::get_if<RHIRef<typename Traits::Pipeline>>(&Pipeline);
+                    if (!Ready || !*Ready)
+                        return std::unexpected(ErrorMessage("Pipeline is unavailable after the readiness check"));
 
-                if constexpr (TPass::Type == RHIPassType::Graphics) {
-                    auto Attachments = TPass::BuildAttachments(Params);
-                    return RHIGraphicsPassPayload{
-                        .Pipeline    = std::move(*Ready),
-                        .Bindings    = TPass::BuildBindings(Params),
-                        .Attachments = std::move(Attachments),
-                        .Commands    = std::move(*Commands),
-                    };
-                } else if constexpr (TPass::Type == RHIPassType::Compute) {
-                    return RHIComputePassPayload{
-                        .Pipeline = std::move(*Ready),
-                        .Bindings = TPass::BuildBindings(Params),
-                        .Commands = std::move(*Commands),
-                    };
-                } else {
-                    return RHIRayTracingPassPayload{
-                        .Pipeline = std::move(*Ready),
-                        .Bindings = TPass::BuildBindings(Params),
-                        .Commands = std::move(*Commands),
-                    };
-                }
+                    if constexpr (TPass::Type == RHIPassType::Graphics) {
+                        auto Attachments = TPass::BuildAttachments(Params);
+                        return RHIGraphicsPassPayload{
+                            .Pipeline    = std::move(*Ready),
+                            .Bindings    = TPass::BuildBindings(Params),
+                            .Attachments = std::move(Attachments),
+                            .Commands    = std::move(Commands),
+                        };
+                    } else if constexpr (TPass::Type == RHIPassType::Compute) {
+                        return RHIComputePassPayload{
+                            .Pipeline = std::move(*Ready),
+                            .Bindings = TPass::BuildBindings(Params),
+                            .Commands = std::move(Commands),
+                        };
+                    } else {
+                        return RHIRayTracingPassPayload{
+                            .Pipeline = std::move(*Ready),
+                            .Bindings = TPass::BuildBindings(Params),
+                            .Commands = std::move(Commands),
+                        };
+                    }
+                };
+                return TPass::Record(Params).and_then(BuildPayload);
             }
         };
     }

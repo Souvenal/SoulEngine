@@ -58,12 +58,13 @@ template <typename TPipeline>
                                           const RHIShaderBindings&       Bindings,
                                           const vk::raii::CommandBuffer& Buf,
                                           vk::PipelineBindPoint BindPoint) -> std::expected<void, ErrorMessage> {
-    return Pipeline.PrepareBindings(Bindings)
-        .transform_error([](const ErrorMessage& Error) { return Error.Append("Failed to prepare shader bindings"); })
-        .transform([&](const VulkanPipelineBindings& State) {
-            Buf.bindPipeline(BindPoint, Pipeline.Get());
-            BindShaderParameters(Buf, BindPoint, State);
-        });
+    auto State = Pipeline.PrepareBindings(Bindings);
+    if (!State)
+        return std::unexpected(State.error().Append("Failed to prepare shader bindings"));
+
+    Buf.bindPipeline(BindPoint, Pipeline.Get());
+    BindShaderParameters(Buf, BindPoint, *State);
+    return {};
 }
 
 VulkanGraphicsCmdVisitor::VulkanGraphicsCmdVisitor(VulkanGraphicsCmdVisitor&& Other) noexcept
