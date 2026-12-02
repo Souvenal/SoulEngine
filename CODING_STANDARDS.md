@@ -1,15 +1,19 @@
 # Coding Standards
 
-The repo's documented coding standards, consumed by /code-review at review time. Language- and topic-specific standards live as separate files; the one implementation-time exception is the comment spec, which AGENTS.md points at directly because comment rework is expensive.
+## Reading steps
+
+1. Before the first edit, identify the languages, subsystems, and behavior the change will touch. For review, start from the files and behavior in the diff.
+2. Read every matching reference below, including the applicable references linked from the C++ index. A change can match several references.
+3. Repeat the check before editing newly affected files or behavior when the scope expands.
 
 ## Standards files
 
-- [Comments](docs/standards/comments.md) — comment placement, form, and content. **Read before writing or modifying any comment** (implementation time). The mechanical width and form rules are enforced by `Tools/check_comments.py`.
-- [C++ index](docs/standards/cpp/index.md) — **read for every C++ change**; it contains high-frequency rules and explicit triggers for error paths, fallible construction, modules, and Tracy profiling.
-- [Slang](docs/standards/slang.md) — runtime shader rules, resource binding, modules, naming.
-- [RenderGraph passes](docs/standards/rendergraph.md) — pass parameters, resource declarations, and synchronization stages.
-- [Vulkan](docs/standards/vulkan.md) — backend API usage rules (StructureChain, timeline semaphores, object naming, Vulkan-Hpp).
-- [xmake](docs/standards/xmake.md) — module declaration (`soul_module`), visibility rule, test registration, final-binary wiring.
+- [Comments](docs/standards/comments.md) for any code comment added, edited, or moved.
+- [C++ index](docs/standards/cpp/index.md) for every C++ change, including tests.
+- [Slang](docs/standards/slang.md) for Slang source, shader module layout, or resource bindings declared in shaders.
+- [RenderGraph passes](docs/standards/rendergraph.md) for passes, pass parameters, resource declarations, or synchronization stages in the render graph.
+- [Vulkan](docs/standards/vulkan.md) for Vulkan backend code or Vulkan API usage.
+- [xmake](docs/standards/xmake.md) for xmake scripts, module targets, test registration, or final-binary wiring.
 
 ## Project-wide standards
 

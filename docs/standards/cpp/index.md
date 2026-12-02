@@ -1,6 +1,6 @@
 # C++ Coding Specifications
 
-Read this index for every C++ change. Read the linked topic when its trigger matches the work.
+Read this index for every C++ change. Follow every matching topic below before editing or reviewing.
 
 ## High-frequency rules
 
@@ -19,8 +19,8 @@ Read this index for every C++ change. Read the linked topic when its trigger mat
 ## Triggered references
 
 - **Error paths:** when a function can fail or forwards `ErrorMessage`, read [Error handling](error-handling.md).
-- **Fallible construction:** when construction can validate, allocate, create an Engine resource, or otherwise fail, read [Fallible construction](fallible-construction.md) before designing the constructor or factory API.
-- **C++ modules:** when creating, splitting, exporting, or moving a module or partition, read [Modules](modules.md).
+- **Fallible construction.** Read [Fallible construction](fallible-construction.md) when changing a constructor or factory whose work can fail, including an existing implementation.
+- **C++ modules.** Read [Modules](modules.md) for every change to a named module unit, including an implementation `.cpp`, an interface `.cppm`, or a partition.
 - **Tracy:** when adding or changing frame marks, zones, or thread names, read [Profiling](profiling.md).
 
 ## Quick Reference
