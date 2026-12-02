@@ -111,16 +111,13 @@ namespace SoulEngine {
     return Session;
 }
 
-[[nodiscard]] auto LoadModuleFromSource(slang::ISession*             Session,
-                                        const ShaderEntry&           Entry,
-                                        std::vector<String>&         SourceStorage,
-                                        Slang::ComPtr<slang::IBlob>& DiagBlob)
-    -> std::expected<slang::IModule*, ErrorMessage> {
-    auto SourceContent = ReadFile(Entry.SourcePath);
-    if (!SourceContent)
-        return std::unexpected(std::move(SourceContent.error()));
-
-    SourceStorage.push_back(std::move(*SourceContent));
+/// @brief Load source bytes through the session while keeping their storage alive.
+[[nodiscard]] auto LoadModuleFromText(slang::ISession*             Session,
+                                      const ShaderEntry&           Entry,
+                                      std::vector<String>&         SourceStorage,
+                                      Slang::ComPtr<slang::IBlob>& DiagBlob,
+                                      String&& SourceContent) -> std::expected<slang::IModule*, ErrorMessage> {
+    SourceStorage.push_back(std::move(SourceContent));
     const auto ModuleName = Entry.SourcePath.stem().string();
 
     // ISession has two loading paths:
@@ -158,6 +155,17 @@ namespace SoulEngine {
             ErrorMessage(Format("Failed to load module '{}': {}", Entry.SourcePath.string(), DiagView(DiagBlob))));
     }
     return Module;
+}
+
+[[nodiscard]] auto LoadModuleFromSource(slang::ISession*             Session,
+                                        const ShaderEntry&           Entry,
+                                        std::vector<String>&         SourceStorage,
+                                        Slang::ComPtr<slang::IBlob>& DiagBlob)
+    -> std::expected<slang::IModule*, ErrorMessage> {
+    const auto Load = [&](String&& SourceContent) -> std::expected<slang::IModule*, ErrorMessage> {
+        return LoadModuleFromText(Session, Entry, SourceStorage, DiagBlob, std::move(SourceContent));
+    };
+    return ReadFile(Entry.SourcePath).and_then(Load);
 }
 
 [[nodiscard]] auto FindEntryPoint(slang::IModule* Module, const ShaderEntry& Entry)
@@ -363,15 +371,16 @@ namespace SoulEngine {
     if (ToShaderStage(EntryInfo->getStage()) != ShaderStage::Compute)
         return std::unexpected(ErrorMessage(Format("Entry point '{}' is not a compute shader", EntryInfo->getName())));
 
-    auto PipelineReflection = BuildComputeShaderReflection(Layout, EntryInfo);
-    if (!PipelineReflection)
-        return std::unexpected(PipelineReflection.error().Append("Failed to build compute pipeline reflection"));
-
-    return ShaderComputeProgram{
-        .Code                  = std::move(Code),
-        .ComputeEntryPointName = String(EntryInfo->getName()),
-        .Reflection            = std::move(*PipelineReflection),
-    };
+    return BuildComputeShaderReflection(Layout, EntryInfo)
+        .transform_error(
+            [](const ErrorMessage& Error) { return Error.Append("Failed to build compute pipeline reflection"); })
+        .transform([&](ShaderReflection&& PipelineReflection) {
+            return ShaderComputeProgram{
+                .Code                  = std::move(Code),
+                .ComputeEntryPointName = String(EntryInfo->getName()),
+                .Reflection            = std::move(PipelineReflection),
+            };
+        });
 }
 
 [[nodiscard]] auto SlangBackend::CompileRayTracing(const RayTracingCompileDesc& Desc)
@@ -599,18 +608,19 @@ namespace SoulEngine {
         CallableNames.emplace_back(std::move(*Name));
     }
 
-    auto PipelineReflection = BuildRayTracingShaderReflection(Layout, EntryPointInfos);
-    if (!PipelineReflection)
-        return std::unexpected(PipelineReflection.error().Append("Failed to build ray-tracing pipeline reflection"));
-
-    return ShaderRayTracingProgram{
-        .Code                        = std::move(Code),
-        .RayGenerationEntryPointName = std::move(*RayGenerationName),
-        .MissEntryPointNames         = std::move(MissNames),
-        .HitGroups                   = std::move(ProgramHitGroups),
-        .CallableEntryPointNames     = std::move(CallableNames),
-        .Reflection                  = std::move(*PipelineReflection),
-    };
+    return BuildRayTracingShaderReflection(Layout, EntryPointInfos)
+        .transform_error(
+            [](const ErrorMessage& Error) { return Error.Append("Failed to build ray-tracing pipeline reflection"); })
+        .transform([&](ShaderReflection&& PipelineReflection) {
+            return ShaderRayTracingProgram{
+                .Code                        = std::move(Code),
+                .RayGenerationEntryPointName = std::move(*RayGenerationName),
+                .MissEntryPointNames         = std::move(MissNames),
+                .HitGroups                   = std::move(ProgramHitGroups),
+                .CallableEntryPointNames     = std::move(CallableNames),
+                .Reflection                  = std::move(PipelineReflection),
+            };
+        });
 }
 
 [[nodiscard]] auto SlangBackend::Init() -> std::expected<void, ErrorMessage> {

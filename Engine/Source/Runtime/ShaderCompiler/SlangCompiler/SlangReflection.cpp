@@ -435,28 +435,30 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
         });
 }
 
+/// @brief Collect linked-program reflection shared by compute and ray-tracing shaders.
+[[nodiscard]] auto BuildProgramShaderReflection(slang::ShaderReflection*                      ProgramLayout,
+                                                std::span<slang::EntryPointReflection* const> EntryPoints)
+    -> std::expected<ShaderReflection, ErrorMessage> {
+    ShaderReflection Reflection;
+    return CollectProgramInterface(ProgramLayout,
+                                   EntryPoints,
+                                   Reflection.BindingSets,
+                                   Reflection.PushConstants,
+                                   Reflection.SpecializationConstants)
+        .transform([&] {
+            Reflection.BindlessSpace = ExtractBindlessSpace(ProgramLayout);
+            return std::move(Reflection);
+        });
+}
+
 [[nodiscard]] auto BuildComputeShaderReflection(slang::ShaderReflection*     ProgramLayout,
                                                 slang::EntryPointReflection* ComputeEntryPoint)
     -> std::expected<ShaderReflection, ErrorMessage> {
     if (!ProgramLayout || !ComputeEntryPoint)
         return std::unexpected(ErrorMessage("Shader reflection is incomplete for a compiled entry point"));
 
-    std::vector<ShaderBindingSet>             BindingSets;
-    std::vector<ShaderPushConstant>           PushConstants;
-    std::vector<ShaderSpecializationConstant> SpecializationConstants;
-    const std::array                          EntryPoints{ComputeEntryPoint};
-    if (auto R =
-            CollectProgramInterface(ProgramLayout, EntryPoints, BindingSets, PushConstants, SpecializationConstants);
-        !R)
-        return std::unexpected(std::move(R.error()));
-
-    return ShaderReflection{
-        .BindingSets             = std::move(BindingSets),
-        .PushConstants           = std::move(PushConstants),
-        .VertexInputs            = {},
-        .SpecializationConstants = std::move(SpecializationConstants),
-        .BindlessSpace           = ExtractBindlessSpace(ProgramLayout),
-    };
+    const std::array EntryPoints{ComputeEntryPoint};
+    return BuildProgramShaderReflection(ProgramLayout, EntryPoints);
 }
 
 [[nodiscard]] auto BuildRayTracingShaderReflection(slang::ShaderReflection*                      ProgramLayout,
@@ -465,21 +467,7 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
     if (!ProgramLayout || EntryPoints.empty())
         return std::unexpected(ErrorMessage("Shader reflection is incomplete for a compiled entry point"));
 
-    std::vector<ShaderBindingSet>             BindingSets;
-    std::vector<ShaderPushConstant>           PushConstants;
-    std::vector<ShaderSpecializationConstant> SpecializationConstants;
-    if (auto R =
-            CollectProgramInterface(ProgramLayout, EntryPoints, BindingSets, PushConstants, SpecializationConstants);
-        !R)
-        return std::unexpected(std::move(R.error()));
-
-    return ShaderReflection{
-        .BindingSets             = std::move(BindingSets),
-        .PushConstants           = std::move(PushConstants),
-        .VertexInputs            = {},
-        .SpecializationConstants = std::move(SpecializationConstants),
-        .BindlessSpace           = ExtractBindlessSpace(ProgramLayout),
-    };
+    return BuildProgramShaderReflection(ProgramLayout, EntryPoints);
 }
 
 } // namespace SoulEngine
