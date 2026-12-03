@@ -87,11 +87,6 @@ auto EngineLoop::Init() -> std::expected<void, ErrorMessage> {
 
     m_Editor.Initialize();
 
-    auto WinResult = CreateWindowSystem();
-    if (!WinResult)
-        return std::unexpected(WinResult.error().Append("Failed to create window system"));
-    m_WindowSystem = std::move(*WinResult);
-
     /// @brief Start TaskGraph and bind the editor to the window and RHI device.
     const auto StartEditorPresentation = [this]() -> std::expected<void, ErrorMessage> {
         LogInfo("RHI context created successfully");
@@ -132,18 +127,28 @@ auto EngineLoop::Init() -> std::expected<void, ErrorMessage> {
         return {};
     };
 
-    // RHI context — process-wide singleton
-    const auto Backend = CVarRenderRHI.Get();
-    auto       Startup =
-        RHIRenderDevice::Create(Backend, m_WindowSystem.get())
+    const auto StartWithWindow =
+        [this, &StartEditorPresentation, &StartDefaultRenderer, &OpenStartupApplication, &BindStartupScene](
+            UPtr<IWindowSystem> WindowSystem) -> std::expected<void, ErrorMessage> {
+        m_WindowSystem = std::move(WindowSystem);
+
+        // RHI context — process-wide singleton
+        const auto Backend = CVarRenderRHI.Get();
+        return RHIRenderDevice::Create(Backend, m_WindowSystem.get())
             .transform_error([](const ErrorMessage& Error) { return Error.Append("Failed to create RHI context"); })
             .and_then(StartEditorPresentation)
             .and_then(StartDefaultRenderer)
             .and_then(OpenStartupApplication)
-            .and_then(BindStartupScene);
-    if (!Startup)
-        Shutdown();
-    return Startup;
+            .and_then(BindStartupScene)
+            .or_else([this](ErrorMessage&& Error) -> std::expected<void, ErrorMessage> {
+                Shutdown();
+                return std::unexpected(std::move(Error));
+            });
+    };
+
+    return CreateWindowSystem()
+        .transform_error([](const ErrorMessage& Error) { return Error.Append("Failed to create window system"); })
+        .and_then(StartWithWindow);
 }
 
 auto EngineLoop::Run() -> void {
