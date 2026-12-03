@@ -22,14 +22,10 @@ namespace SoulEngine {
     auto&           Slot = m_Backends[static_cast<std::size_t>(Desc.Vertex.Backend)];
     std::lock_guard Lock(Slot.Mutex);
 
-    if (!Slot.Instance) {
-        auto Inst = CreateBackend(Desc.Vertex.Backend);
-        if (!Inst)
-            return std::unexpected(std::move(Inst.error()));
-        Slot.Instance = std::move(*Inst);
-    }
-
-    return Slot.Instance->CompileGraphics(Desc);
+    return GetOrCreateBackend(Slot, Desc.Vertex.Backend)
+        .and_then([&Desc](IShaderBackend& Compiler) -> std::expected<ShaderGraphicsProgram, ErrorMessage> {
+            return Compiler.CompileGraphics(Desc);
+        });
 }
 
 [[nodiscard]] auto ShaderCompiler::CompileCompute(const ComputeCompileDesc& Desc)
@@ -40,13 +36,10 @@ namespace SoulEngine {
     ValidateEntryBackendConsistency(Desc.Compute);
     auto&           Slot = m_Backends[static_cast<std::size_t>(Desc.Compute.Backend)];
     std::lock_guard Lock(Slot.Mutex);
-    if (!Slot.Instance) {
-        auto Inst = CreateBackend(Desc.Compute.Backend);
-        if (!Inst)
-            return std::unexpected(std::move(Inst.error()));
-        Slot.Instance = std::move(*Inst);
-    }
-    return Slot.Instance->CompileCompute(Desc);
+    return GetOrCreateBackend(Slot, Desc.Compute.Backend)
+        .and_then([&Desc](IShaderBackend& Compiler) -> std::expected<ShaderComputeProgram, ErrorMessage> {
+            return Compiler.CompileCompute(Desc);
+        });
 }
 
 [[nodiscard]] auto ShaderCompiler::CompileRayTracing(const RayTracingCompileDesc& Desc)
@@ -84,14 +77,21 @@ namespace SoulEngine {
 
     auto&           Slot = m_Backends[static_cast<std::size_t>(Backend)];
     std::lock_guard Lock(Slot.Mutex);
-    if (!Slot.Instance) {
-        auto Inst = CreateBackend(Backend);
-        if (!Inst)
-            return std::unexpected(std::move(Inst.error()));
-        Slot.Instance = std::move(*Inst);
-    }
+    return GetOrCreateBackend(Slot, Backend)
+        .and_then([&Desc](IShaderBackend& Compiler) -> std::expected<ShaderRayTracingProgram, ErrorMessage> {
+            return Compiler.CompileRayTracing(Desc);
+        });
+}
 
-    return Slot.Instance->CompileRayTracing(Desc);
+[[nodiscard]] auto ShaderCompiler::GetOrCreateBackend(BackendSlot& Slot, ShaderBackend Kind)
+    -> std::expected<std::reference_wrapper<IShaderBackend>, ErrorMessage> {
+    if (!Slot.Instance) {
+        auto Created = CreateBackend(Kind);
+        if (!Created)
+            return std::unexpected(std::move(Created.error()));
+        Slot.Instance = std::move(*Created);
+    }
+    return std::ref(*Slot.Instance);
 }
 
 auto ShaderCompiler::ValidateEntryBackendConsistency(const ShaderEntry& Entry) -> void {

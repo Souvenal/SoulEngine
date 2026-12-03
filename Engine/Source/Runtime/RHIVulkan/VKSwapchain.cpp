@@ -116,14 +116,12 @@ auto VulkanSwapchain::operator=(VulkanSwapchain&& Other) noexcept -> VulkanSwapc
 }
 
 auto VulkanSwapchain::Create(const VulkanResourceContext& Context) -> std::expected<VulkanSwapchain, ErrorMessage> {
-    auto NativeResources = CreateResources(Context);
-    if (!NativeResources)
-        return std::unexpected(NativeResources.error());
-
-    VulkanSwapchain Swapchain;
-    Swapchain.m_Context   = &Context;
-    Swapchain.m_Resources = std::move(*NativeResources);
-    return Swapchain;
+    return CreateResources(Context).transform([&Context](Resources&& NativeResources) {
+        VulkanSwapchain Swapchain;
+        Swapchain.m_Context   = &Context;
+        Swapchain.m_Resources = std::move(NativeResources);
+        return Swapchain;
+    });
 }
 
 auto VulkanSwapchain::CreateBackBuffer() -> std::expected<void, ErrorMessage> {

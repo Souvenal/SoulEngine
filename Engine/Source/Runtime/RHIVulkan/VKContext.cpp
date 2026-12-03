@@ -214,29 +214,32 @@ auto VulkanResourceContext::Create(IWindowSystem* WindowSys, Uint32 FramesInFlig
         return std::unexpected(ErrorMessage(
             Format("volk failed to load the vulkan loader: {}", vk::to_string(static_cast<vk::Result>(VolkResult)))));
     vk::raii::Context Context(vkGetInstanceProcAddr);
-    if (auto Res = Result->CreateInstance(Context); !Res)
-        return std::unexpected(Res.error());
-
-    // Surface must exist before PickPhysicalDevice so we can verify surface presentation support via
-    // getSurfaceSupportKHR.
-    auto Surface = Result->m_SurfaceProvider->CreateSurface(Result->m_Instance);
-    if (!Surface)
-        return std::unexpected(Surface.error().Append("Failed to create Vulkan presentation surface"));
-    Result->m_Surface = std::move(*Surface);
-
-    if (auto Res = Result->PickPhysicalDevice(); !Res)
-        return std::unexpected(Res.error());
-    if (auto Res = Result->CreateLogicalDevice(); !Res)
-        return std::unexpected(Res.error());
-
-    auto Timeline =
-        VulkanTimelineSemaphore::Create(Result->m_Device, &Result->m_DebugUtils, "Internal/Semaphore/GraphicsTimeline");
-    if (!Timeline)
-        return std::unexpected(Timeline.error().Append("Vulkan graphics timeline creation failed"));
-    Result->m_Timeline = std::move(*Timeline);
-
-    if (auto Res = Result->CreateVMA(Context); !Res)
-        return std::unexpected(Res.error());
+    const auto        CreateSurface = [&Result]() -> std::expected<void, ErrorMessage> {
+        // Surface must exist before PickPhysicalDevice so we can verify surface presentation support via
+        // getSurfaceSupportKHR.
+        auto Surface = Result->m_SurfaceProvider->CreateSurface(Result->m_Instance);
+        if (!Surface)
+            return std::unexpected(Surface.error().Append("Failed to create Vulkan presentation surface"));
+        Result->m_Surface = std::move(*Surface);
+        return {};
+    };
+    const auto CreateTimeline = [&Result]() -> std::expected<void, ErrorMessage> {
+        auto Timeline = VulkanTimelineSemaphore::Create(
+            Result->m_Device, &Result->m_DebugUtils, "Internal/Semaphore/GraphicsTimeline");
+        if (!Timeline)
+            return std::unexpected(Timeline.error().Append("Vulkan graphics timeline creation failed"));
+        Result->m_Timeline = std::move(*Timeline);
+        return {};
+    };
+    auto Setup =
+        Result->CreateInstance(Context)
+            .and_then(CreateSurface)
+            .and_then([&Result]() -> std::expected<void, ErrorMessage> { return Result->PickPhysicalDevice(); })
+            .and_then([&Result]() -> std::expected<void, ErrorMessage> { return Result->CreateLogicalDevice(); })
+            .and_then(CreateTimeline)
+            .and_then([&]() -> std::expected<void, ErrorMessage> { return Result->CreateVMA(Context); });
+    if (!Setup)
+        return std::unexpected(std::move(Setup.error()));
     Result->m_DeferredDeletionQueue.Init(Result->m_Allocator, Result->m_Timeline);
 
     Result->CreateTracyCtx();

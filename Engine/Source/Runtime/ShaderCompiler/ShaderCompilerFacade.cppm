@@ -53,6 +53,10 @@ export class ShaderCompiler : public Singleton<ShaderCompiler> {
 
     auto ValidateEntryBackendConsistency(const ShaderEntry& Entry) -> void;
 
+    /// @brief Return the cached backend or install one while the caller holds the slot lock.
+    [[nodiscard]] auto GetOrCreateBackend(BackendSlot& Slot, ShaderBackend Kind)
+        -> std::expected<std::reference_wrapper<IShaderBackend>, ErrorMessage>;
+
     /// @brief Create a new backend instance via the factory.
     ///
     /// The factory registry is populated by AutoRegistrar instances in each backend's translation unit.

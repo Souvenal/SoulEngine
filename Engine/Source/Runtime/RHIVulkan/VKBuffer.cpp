@@ -23,6 +23,24 @@ import RHIVulkan.Staging;
 
 namespace SoulEngine {
 
+/// @brief Reserve a ring range and check that its offset fits the dynamic descriptor offset.
+[[nodiscard]] auto
+AllocateDynamicRange(VulkanRingBuffer& Ring, Uint64 Size, Uint64 MaxRange, StringView Belt, StringView RangeLimit)
+    -> std::expected<RingAllocation, ErrorMessage> {
+    if (Size > MaxRange)
+        return std::unexpected(
+            ErrorMessage(Format("{} allocation exceeds {} ({} bytes > {})", Belt, RangeLimit, Size, MaxRange)));
+    return Ring.Allocate(Size)
+        .transform_error([Belt](const ErrorMessage& Error) {
+            return Error.Append(Format("{}::Allocate: ring allocation failed", Belt));
+        })
+        .and_then([Belt](RingAllocation Allocation) -> std::expected<RingAllocation, ErrorMessage> {
+            if (Allocation.Offset > std::numeric_limits<Uint32>::max())
+                return std::unexpected(ErrorMessage(Format("{} allocation offset exceeds dynamic offset range", Belt)));
+            return Allocation;
+        });
+}
+
 auto VulkanUniformBelt::Create(const VulkanResourceContext& Context, StringView Name, Uint64 Capacity)
     -> std::expected<VulkanUniformBelt, ErrorMessage> {
     const auto Alignment =
@@ -40,15 +58,7 @@ auto VulkanUniformBelt::Allocate(Uint64 Size) -> std::expected<RingAllocation, E
     if (Size == 0)
         return std::unexpected(ErrorMessage("VulkanUniformBelt::Allocate: size must be greater than zero"));
     const auto MaxRange = static_cast<Uint64>(VulkanCapability::Get().GetProperties().limits.maxUniformBufferRange);
-    if (Size > MaxRange)
-        return std::unexpected(ErrorMessage(
-            Format("VulkanUniformBelt allocation exceeds maxUniformBufferRange ({} bytes > {})", Size, MaxRange)));
-    auto Alloc = m_Ring.Allocate(Size);
-    if (!Alloc)
-        return std::unexpected(Alloc.error().Append("VulkanUniformBelt::Allocate: ring allocation failed"));
-    if (Alloc->Offset > std::numeric_limits<Uint32>::max())
-        return std::unexpected(ErrorMessage("VulkanUniformBelt allocation offset exceeds dynamic offset range"));
-    return *Alloc;
+    return AllocateDynamicRange(m_Ring, Size, MaxRange, "VulkanUniformBelt", "maxUniformBufferRange");
 }
 
 auto VulkanUniformBelt::Tick(Uint64 FrameBeginTimelineValue) -> void {
@@ -82,15 +92,7 @@ auto VulkanShaderStorageBelt::Allocate(Uint64 Size) -> std::expected<RingAllocat
     if (Size == 0)
         return std::unexpected(ErrorMessage("VulkanShaderStorageBelt::Allocate: size must be greater than zero"));
     const auto MaxRange = static_cast<Uint64>(VulkanCapability::Get().GetProperties().limits.maxStorageBufferRange);
-    if (Size > MaxRange)
-        return std::unexpected(ErrorMessage(Format(
-            "VulkanShaderStorageBelt allocation exceeds maxStorageBufferRange ({} bytes > {})", Size, MaxRange)));
-    auto Alloc = m_Ring.Allocate(Size);
-    if (!Alloc)
-        return std::unexpected(Alloc.error().Append("VulkanShaderStorageBelt::Allocate: ring allocation failed"));
-    if (Alloc->Offset > std::numeric_limits<Uint32>::max())
-        return std::unexpected(ErrorMessage("VulkanShaderStorageBelt allocation offset exceeds dynamic offset range"));
-    return *Alloc;
+    return AllocateDynamicRange(m_Ring, Size, MaxRange, "VulkanShaderStorageBelt", "maxStorageBufferRange");
 }
 
 auto VulkanShaderStorageBelt::Tick(Uint64 FrameBeginTimelineValue) -> void {
@@ -161,18 +163,24 @@ auto VulkanBufferManager::Create(const VulkanResourceContext& Context,
                                  Uint64                       UniformBeltCapacity,
                                  Uint64                       StorageBeltCapacity,
                                  VulkanStagingBelt& Staging) -> std::expected<VulkanBufferManager, ErrorMessage> {
-    VulkanBufferManager Manager;
-    Manager.m_Context = &Context;
-    auto Uniform      = VulkanUniformBelt::Create(Context, "Internal/Buffer/UniformBelt", UniformBeltCapacity);
-    if (!Uniform)
-        return std::unexpected(Uniform.error().Append("VulkanBufferManager: uniform belt creation failed"));
-    Manager.m_UniformBelt = std::move(*Uniform);
-    auto Storage = VulkanShaderStorageBelt::Create(Context, "Internal/Buffer/ShaderStorageBelt", StorageBeltCapacity);
-    if (!Storage)
-        return std::unexpected(Storage.error().Append("VulkanBufferManager: shader storage belt creation failed"));
-    Manager.m_StorageBelt = std::move(*Storage);
-    Manager.m_Staging     = &Staging;
-    return Manager;
+    const auto CreateStorage = [&](VulkanUniformBelt&& Uniform) -> std::expected<VulkanBufferManager, ErrorMessage> {
+        return VulkanShaderStorageBelt::Create(Context, "Internal/Buffer/ShaderStorageBelt", StorageBeltCapacity)
+            .transform_error([](const ErrorMessage& Error) {
+                return Error.Append("VulkanBufferManager: shader storage belt creation failed");
+            })
+            .transform([&](VulkanShaderStorageBelt&& Storage) {
+                VulkanBufferManager Manager;
+                Manager.m_Context     = &Context;
+                Manager.m_UniformBelt = std::move(Uniform);
+                Manager.m_StorageBelt = std::move(Storage);
+                Manager.m_Staging     = &Staging;
+                return Manager;
+            });
+    };
+    return VulkanUniformBelt::Create(Context, "Internal/Buffer/UniformBelt", UniformBeltCapacity)
+        .transform_error(
+            [](const ErrorMessage& Error) { return Error.Append("VulkanBufferManager: uniform belt creation failed"); })
+        .and_then(CreateStorage);
 }
 
 auto VulkanBufferManager::Shutdown() -> void {
@@ -184,11 +192,11 @@ auto VulkanBufferManager::Shutdown() -> void {
 
 auto VulkanBufferManager::CreateBuffer(StringView Name, const RHIBufferDesc& Desc)
     -> std::expected<RHIRef<RHIBuffer>, ErrorMessage> {
-    if (auto Valid = ValidateDesc(Desc); !Valid)
-        return std::unexpected(Valid.error());
-    if (Desc.Lifetime == RHILifetime::Transient)
-        return CreateTransientBuffer(Name, Desc);
-    return CreatePersistentBuffer(Name, Desc);
+    return ValidateDesc(Desc).and_then([&]() -> std::expected<RHIRef<RHIBuffer>, ErrorMessage> {
+        if (Desc.Lifetime == RHILifetime::Transient)
+            return CreateTransientBuffer(Name, Desc);
+        return CreatePersistentBuffer(Name, Desc);
+    });
 }
 
 auto VulkanBufferManager::Upload(RHIRef<RHIBuffer> Buffer, std::span<const std::byte> Data)

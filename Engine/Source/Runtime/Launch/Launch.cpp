@@ -87,52 +87,68 @@ auto EngineLoop::Init() -> std::expected<void, ErrorMessage> {
 
     m_Editor.Initialize();
 
-    auto WinResult = CreateWindowSystem();
-    if (!WinResult)
-        return std::unexpected(WinResult.error().Append("Failed to create window system"));
-    m_WindowSystem = std::move(*WinResult);
-    // RHI context — process-wide singleton
+    /// @brief Start TaskGraph and bind the editor to the window and RHI device.
+    const auto StartEditorPresentation = [this]() -> std::expected<void, ErrorMessage> {
+        LogInfo("RHI context created successfully");
 
-    const auto Backend = CVarRenderRHI.Get();
-    if (auto R = RHIRenderDevice::Create(Backend, m_WindowSystem.get()); !R) {
-        Shutdown();
-        return std::unexpected(R.error().Append("Failed to create RHI context"));
-    }
-    LogInfo("RHI context created successfully");
+        // TaskGraph must be running before Editor binds its presentation: the editor world creates RHI
+        // resources through the queued RHI path.
+        auto WorkerCount = std::max(1, static_cast<int>(std::thread::hardware_concurrency()) - 3);
+        TaskGraph::Get().Init(WorkerCount);
+        return m_Editor.BindPresentation(m_WindowSystem.get(), &RHIRenderDevice::Get())
+            .transform_error(
+                [](const ErrorMessage& Error) { return Error.Append("Editor presentation binding failed"); });
+    };
 
-    // TaskGraph must be running before Editor binds its presentation: the editor world creates RHI
-    // resources through the queued RHI path.
-    auto WorkerCount = std::max(1, static_cast<int>(std::thread::hardware_concurrency()) - 3);
-    TaskGraph::Get().Init(WorkerCount);
+    /// @brief Initialize the render graph and select the renderer configured for startup.
+    const auto StartDefaultRenderer = []() -> std::expected<void, ErrorMessage> {
+        // Cross-frame render-graph facilities (pipeline registry + transient render-target pool)
+        RenderGraph::Get().Init();
+        const auto InitialRenderer = CVarRenderDefaultRenderer.Get();
+        if (auto Result = SelectRenderer(InitialRenderer); !Result)
+            return std::unexpected(Result.error().Append("Default renderer selection failed"));
+        LogInfo("Renderer '{}' initialized successfully", InitialRenderer);
+        return {};
+    };
 
-    if (auto R = m_Editor.BindPresentation(m_WindowSystem.get(), &RHIRenderDevice::Get()); !R) {
-        Shutdown();
-        return std::unexpected(R.error().Append("Editor presentation binding failed"));
-    }
+    const auto OpenStartupApplication = []() -> std::expected<void, ErrorMessage> {
+        // Create application from config
+        return OpenApplication(CVarApplicationName.Get()).transform_error([](const ErrorMessage& Error) {
+            return Error.Append("Application opening failed");
+        });
+    };
 
-    // Cross-frame render-graph facilities (pipeline registry + transient render-target pool)
-    RenderGraph::Get().Init();
+    const auto BindStartupScene = [this]() -> std::expected<void, ErrorMessage> {
+        auto* CurrentApplication = GetCurrentApplication();
+        if (!CurrentApplication)
+            return std::unexpected(ErrorMessage("Application was not available after opening"));
+        m_Editor.BindScene(CurrentApplication->GetScene());
+        LogInfo("Application '{}' initialized successfully", CVarApplicationName.Get());
+        return {};
+    };
 
-    const auto InitialRenderer = CVarRenderDefaultRenderer.Get();
-    if (auto R = SelectRenderer(InitialRenderer); !R) {
-        Shutdown();
-        return std::unexpected(R.error().Append("Default renderer selection failed"));
-    }
-    // Create application from config
-    LogInfo("Renderer '{}' initialized successfully", InitialRenderer);
-    if (auto R = OpenApplication(CVarApplicationName.Get()); !R) {
-        Shutdown();
-        return std::unexpected(R.error().Append("Application opening failed"));
-    }
-    auto* CurrentApplication = GetCurrentApplication();
-    if (!CurrentApplication) {
-        Shutdown();
-        return std::unexpected(ErrorMessage("Application was not available after opening"));
-    }
-    m_Editor.BindScene(CurrentApplication->GetScene());
-    LogInfo("Application '{}' initialized successfully", CVarApplicationName.Get());
+    const auto StartWithWindow =
+        [this, &StartEditorPresentation, &StartDefaultRenderer, &OpenStartupApplication, &BindStartupScene](
+            UPtr<IWindowSystem> WindowSystem) -> std::expected<void, ErrorMessage> {
+        m_WindowSystem = std::move(WindowSystem);
 
-    return {};
+        // RHI context — process-wide singleton
+        const auto Backend = CVarRenderRHI.Get();
+        return RHIRenderDevice::Create(Backend, m_WindowSystem.get())
+            .transform_error([](const ErrorMessage& Error) { return Error.Append("Failed to create RHI context"); })
+            .and_then(StartEditorPresentation)
+            .and_then(StartDefaultRenderer)
+            .and_then(OpenStartupApplication)
+            .and_then(BindStartupScene)
+            .or_else([this](ErrorMessage&& Error) -> std::expected<void, ErrorMessage> {
+                Shutdown();
+                return std::unexpected(std::move(Error));
+            });
+    };
+
+    return CreateWindowSystem()
+        .transform_error([](const ErrorMessage& Error) { return Error.Append("Failed to create window system"); })
+        .and_then(StartWithWindow);
 }
 
 auto EngineLoop::Run() -> void {

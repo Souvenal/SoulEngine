@@ -334,6 +334,9 @@ TEST(SceneDocument, PreservesExistingSceneAfterStructuralError) {
     const auto InvalidPath = WriteSceneFile("entities: not-a-sequence\n");
     const auto Loaded      = Scene::LoadFromFile(InvalidPath);
     ASSERT_FALSE(Loaded.has_value());
+    const auto Error = Loaded.error().ToString();
+    EXPECT_TRUE(Error.starts_with(Format("Failed to load Scene document '{}'", InvalidPath.string())));
+    EXPECT_TRUE(Error.contains("must be a sequence"));
     EXPECT_EQ(CountNamedEntities(Scene), 1u);
 
     std::filesystem::remove(ValidPath);
@@ -349,8 +352,10 @@ TEST(SceneDocument, ReportsYamlSyntaxErrorsWithoutReplacingExistingScene) {
     const auto Loaded      = Scene::LoadFromFile(InvalidPath);
 
     ASSERT_FALSE(Loaded.has_value());
-    EXPECT_TRUE(Loaded.error().ToString().contains("line"));
-    EXPECT_TRUE(Loaded.error().ToString().contains("column"));
+    const auto Error = Loaded.error().ToString();
+    EXPECT_TRUE(Error.starts_with(Format("Error when reading '{}'", InvalidPath.string())));
+    EXPECT_TRUE(Error.contains("line"));
+    EXPECT_TRUE(Error.contains("column"));
     EXPECT_EQ(Scene.GetRegistry().get<NameComponent>(FindNamedEntity(Scene, "Valid")).Name, "Valid");
 
     std::filesystem::remove(ValidPath);

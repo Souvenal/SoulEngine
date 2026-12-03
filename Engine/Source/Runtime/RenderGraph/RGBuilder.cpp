@@ -340,17 +340,27 @@ RenderGraphBuilder::~RenderGraphBuilder() {
                 // The graph owns placement: transient buffers are belt slices, hence CpuToGpu by
                 // construction.
                 Desc.MemoryUsage = RHIMemoryUsage::CpuToGpu;
-                auto Created     = Device.CreateBuffer(Resource.Name, Desc);
-                if (!Created)
-                    return std::unexpected(Created.error().Append(
-                        Format("RenderGraph: failed to realize transient buffer '{}'", Resource.Name)));
-                B->Resolved = *Created;
-                // InitialData rides the upload path: the transient slice materializes in the creation
-                // task and the upload task (same frame, FIFO) writes it.
-                if (!B->OwnedInitialData.empty())
-                    if (auto R = Device.UploadBuffer(*Created, B->OwnedInitialData); !R)
-                        return std::unexpected(R.error().Append(
-                            Format("RenderGraph: failed to upload transient buffer '{}'", Resource.Name)));
+                const auto ResolveAndUpload =
+                    [&](const RHIRef<RHIBuffer>& Created) -> std::expected<void, ErrorMessage> {
+                    B->Resolved = Created;
+                    // InitialData rides the upload path: the transient slice materializes in the creation
+                    // task and the upload task (same frame, FIFO) writes it.
+                    if (B->OwnedInitialData.empty())
+                        return {};
+                    return Device.UploadBuffer(Created, B->OwnedInitialData)
+                        .transform_error([&](const ErrorMessage& Error) {
+                            return Error.Append(
+                                Format("RenderGraph: failed to upload transient buffer '{}'", Resource.Name));
+                        });
+                };
+                auto Ready = Device.CreateBuffer(Resource.Name, Desc)
+                                 .transform_error([&](const ErrorMessage& Error) {
+                                     return Error.Append(
+                                         Format("RenderGraph: failed to realize transient buffer '{}'", Resource.Name));
+                                 })
+                                 .and_then(ResolveAndUpload);
+                if (!Ready)
+                    return std::unexpected(std::move(Ready.error()));
             }
         }
     }
