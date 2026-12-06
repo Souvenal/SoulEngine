@@ -85,7 +85,18 @@ auto EngineLoop::PreInit(std::span<char*> CmdLineArgs) -> std::expected<void, Er
 auto EngineLoop::Init() -> std::expected<void, ErrorMessage> {
     LogInfo("Soul Engine Initializing...");
 
+    m_IsInitStarted = true;
     m_Editor.Initialize();
+
+    const auto CreateRHIWithWindow = [this](UPtr<IWindowSystem> WindowSystem) -> std::expected<void, ErrorMessage> {
+        m_WindowSystem = std::move(WindowSystem);
+
+        // RHI context — process-wide singleton
+        const auto Backend = CVarRenderRHI.Get();
+        return RHIRenderDevice::Create(Backend, m_WindowSystem.get()).transform_error([](const ErrorMessage& Error) {
+            return Error.Append("Failed to create RHI context");
+        });
+    };
 
     /// @brief Start TaskGraph and bind the editor to the window and RHI device.
     const auto StartEditorPresentation = [this]() -> std::expected<void, ErrorMessage> {
@@ -127,28 +138,13 @@ auto EngineLoop::Init() -> std::expected<void, ErrorMessage> {
         return {};
     };
 
-    const auto StartWithWindow =
-        [this, &StartEditorPresentation, &StartDefaultRenderer, &OpenStartupApplication, &BindStartupScene](
-            UPtr<IWindowSystem> WindowSystem) -> std::expected<void, ErrorMessage> {
-        m_WindowSystem = std::move(WindowSystem);
-
-        // RHI context — process-wide singleton
-        const auto Backend = CVarRenderRHI.Get();
-        return RHIRenderDevice::Create(Backend, m_WindowSystem.get())
-            .transform_error([](const ErrorMessage& Error) { return Error.Append("Failed to create RHI context"); })
-            .and_then(StartEditorPresentation)
-            .and_then(StartDefaultRenderer)
-            .and_then(OpenStartupApplication)
-            .and_then(BindStartupScene)
-            .or_else([this](ErrorMessage&& Error) -> std::expected<void, ErrorMessage> {
-                Shutdown();
-                return std::unexpected(std::move(Error));
-            });
-    };
-
     return CreateWindowSystem()
         .transform_error([](const ErrorMessage& Error) { return Error.Append("Failed to create window system"); })
-        .and_then(StartWithWindow);
+        .and_then(CreateRHIWithWindow)
+        .and_then(StartEditorPresentation)
+        .and_then(StartDefaultRenderer)
+        .and_then(OpenStartupApplication)
+        .and_then(BindStartupScene);
 }
 
 auto EngineLoop::Run() -> void {
@@ -159,10 +155,12 @@ auto EngineLoop::Run() -> void {
     m_RHIThread    = std::jthread{[this](std::stop_token S) { RHILoop(S); }};
 
     GameLoop();
-    Shutdown();
 }
 
-auto EngineLoop::Shutdown() -> void {
+EngineLoop::~EngineLoop() {
+    if (!m_IsInitStarted)
+        return;
+
     LogInfo("Shutting down...");
 
     // Request stop BEFORE notifying CVs — otherwise threads wake, check stop_requested() == false, go
