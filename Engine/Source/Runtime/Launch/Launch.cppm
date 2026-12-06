@@ -46,6 +46,7 @@ export struct FrameSlot {
 
 constexpr Uint32 kSlotCount = 3;
 
+/// @brief Own the process-wide engine runtime from startup through destruction on the Game thread.
 export class EngineLoop {
   public:
     /// @brief On the Game thread, stop the engine threads and release services acquired during startup.
@@ -74,7 +75,6 @@ export class EngineLoop {
     auto RHILoop(std::stop_token Stop) -> void;
     // State
 
-    bool                                  m_IsInitStarted = false;
     Editor                                m_Editor;
     UPtr<IWindowSystem>                   m_WindowSystem;
     std::chrono::steady_clock::time_point m_LastTickTime;

@@ -85,7 +85,6 @@ auto EngineLoop::PreInit(std::span<char*> CmdLineArgs) -> std::expected<void, Er
 auto EngineLoop::Init() -> std::expected<void, ErrorMessage> {
     LogInfo("Soul Engine Initializing...");
 
-    m_IsInitStarted = true;
     m_Editor.Initialize();
 
     const auto CreateRHIWithWindow = [this](UPtr<IWindowSystem> WindowSystem) -> std::expected<void, ErrorMessage> {
@@ -158,9 +157,6 @@ auto EngineLoop::Run() -> void {
 }
 
 EngineLoop::~EngineLoop() {
-    if (!m_IsInitStarted)
-        return;
-
     LogInfo("Shutting down...");
 
     // Request stop BEFORE notifying CVs — otherwise threads wake, check stop_requested() == false, go

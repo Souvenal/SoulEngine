@@ -96,6 +96,7 @@ GlfwWindowSystem::~GlfwWindowSystem() {
         glfwGetError(&Desc);
         return std::unexpected(ErrorMessage(Format("glfwInit failed: {}", Desc ? Desc : "unknown error")));
     }
+    Result->m_bInitialized = true;
 
     // GLFW was originally designed to create an OpenGL context, and we need to tell it not to do so.
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
@@ -112,7 +113,6 @@ GlfwWindowSystem::~GlfwWindowSystem() {
     if (!Result->m_Window) {
         const char* Desc = nullptr;
         glfwGetError(&Desc);
-        Result->Shutdown();
         return std::unexpected(ErrorMessage(Format("glfwCreateWindow failed: {}", Desc ? Desc : "unknown error")));
     }
 
@@ -129,8 +129,6 @@ GlfwWindowSystem::~GlfwWindowSystem() {
     // on HiDPI/Retina displays.
     glfwGetFramebufferSize(Result->m_Window, &Result->m_Extent.Width, &Result->m_Extent.Height);
 
-    Result->m_bInitialized = true;
-
     LogInfo("Window created: window={}x{}, framebuffer={}x{} \"{}\"",
             WindowWidth,
             WindowHeight,
@@ -144,10 +142,9 @@ auto GlfwWindowSystem::Shutdown() -> void {
     if (!m_bInitialized)
         return;
 
-    if (ImGui::GetCurrentContext() && ImGui::GetIO().BackendPlatformUserData)
-        ImGui_ImplGlfw_Shutdown();
-
     if (m_Window) {
+        if (ImGui::GetCurrentContext() && ImGui::GetIO().BackendPlatformUserData)
+            ImGui_ImplGlfw_Shutdown();
         glfwDestroyWindow(m_Window);
         m_Window = nullptr;
     }
