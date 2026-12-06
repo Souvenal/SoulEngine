@@ -16,8 +16,14 @@ import std;
 namespace SoulEngine {
 
 export class GlfwWindowSystem final : public IWindowSystem {
+    class ConstructionKey {
+        friend class GlfwWindowSystem;
+        ConstructionKey() = default;
+    };
+
   public:
-    GlfwWindowSystem() = default;
+    /// @brief Allow std::make_unique to construct the GLFW owner inside Create().
+    explicit GlfwWindowSystem(ConstructionKey);
     ~GlfwWindowSystem() override;
 
     GlfwWindowSystem(const GlfwWindowSystem&)                    = delete;
@@ -59,8 +65,7 @@ export class GlfwWindowSystem final : public IWindowSystem {
 
     static auto OnMouseButton(GLFWwindow* Win, int Button, int Action, int /*Mods*/) -> void;
 
-    GLFWwindow*       m_Window            = nullptr;
-    bool              m_IsGlfwInitialized = false;
+    GLFWwindow*       m_Window = nullptr;
     String            m_Title;
     FramebufferExtent m_Extent; ///< Current framebuffer extent (kept in sync on resize)
     std::array<std::queue<InputTransition>, magic_enum::enum_count<WindowKey>()>         m_KeySequences         = {};

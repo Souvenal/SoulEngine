@@ -83,10 +83,9 @@ auto GLFWErrorCallback(int ErrorCode, const char* Description) -> void {
     }
 }
 
-GlfwWindowSystem::~GlfwWindowSystem() {
-    if (!m_IsGlfwInitialized)
-        return;
+GlfwWindowSystem::GlfwWindowSystem(ConstructionKey) {}
 
+GlfwWindowSystem::~GlfwWindowSystem() {
     if (m_Window) {
         if (ImGui::GetCurrentContext() && ImGui::GetIO().BackendPlatformUserData)
             ImGui_ImplGlfw_Shutdown();
@@ -97,7 +96,6 @@ GlfwWindowSystem::~GlfwWindowSystem() {
 }
 
 [[nodiscard]] auto GlfwWindowSystem::Create() -> std::expected<UPtr<GlfwWindowSystem>, ErrorMessage> {
-    auto Result = std::make_unique<GlfwWindowSystem>();
     glfwSetErrorCallback(&GLFWErrorCallback);
 
     if (!glfwInit()) {
@@ -105,7 +103,7 @@ GlfwWindowSystem::~GlfwWindowSystem() {
         glfwGetError(&Desc);
         return std::unexpected(ErrorMessage(Format("glfwInit failed: {}", Desc ? Desc : "unknown error")));
     }
-    Result->m_IsGlfwInitialized = true;
+    auto Result = std::make_unique<GlfwWindowSystem>(ConstructionKey{});
 
     // GLFW was originally designed to create an OpenGL context, and we need to tell it not to do so.
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
