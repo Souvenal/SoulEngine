@@ -73,7 +73,6 @@ class MockWindowSystem final : public IWindowSystem {
     [[nodiscard]] auto IsValid() const -> bool override {
         return true;
     }
-    auto               Shutdown() -> void override {}
     [[nodiscard]] auto Tick() -> bool override {
         return true;
     }

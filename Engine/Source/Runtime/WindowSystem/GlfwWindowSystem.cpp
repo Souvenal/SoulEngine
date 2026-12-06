@@ -84,7 +84,16 @@ auto GLFWErrorCallback(int ErrorCode, const char* Description) -> void {
 }
 
 GlfwWindowSystem::~GlfwWindowSystem() {
-    Shutdown();
+    if (!m_IsGlfwInitialized)
+        return;
+
+    if (m_Window) {
+        if (ImGui::GetCurrentContext() && ImGui::GetIO().BackendPlatformUserData)
+            ImGui_ImplGlfw_Shutdown();
+        glfwDestroyWindow(m_Window);
+    }
+
+    glfwTerminate();
 }
 
 [[nodiscard]] auto GlfwWindowSystem::Create() -> std::expected<UPtr<GlfwWindowSystem>, ErrorMessage> {
@@ -96,7 +105,7 @@ GlfwWindowSystem::~GlfwWindowSystem() {
         glfwGetError(&Desc);
         return std::unexpected(ErrorMessage(Format("glfwInit failed: {}", Desc ? Desc : "unknown error")));
     }
-    Result->m_bInitialized = true;
+    Result->m_IsGlfwInitialized = true;
 
     // GLFW was originally designed to create an OpenGL context, and we need to tell it not to do so.
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
@@ -136,28 +145,6 @@ GlfwWindowSystem::~GlfwWindowSystem() {
             Result->m_Extent.Height,
             Result->m_Title);
     return Result;
-}
-
-auto GlfwWindowSystem::Shutdown() -> void {
-    if (!m_bInitialized)
-        return;
-
-    if (m_Window) {
-        if (ImGui::GetCurrentContext() && ImGui::GetIO().BackendPlatformUserData)
-            ImGui_ImplGlfw_Shutdown();
-        glfwDestroyWindow(m_Window);
-        m_Window = nullptr;
-    }
-
-    glfwTerminate();
-
-    m_Title                = {};
-    m_Extent               = {};
-    m_KeySequences         = {};
-    m_MouseButtonSequences = {};
-    m_MouseFrameEvent      = {};
-    m_CursorMode           = CursorMode::Normal;
-    m_bInitialized         = false;
 }
 
 [[nodiscard]] auto GlfwWindowSystem::GetType() const -> WindowSystemType {

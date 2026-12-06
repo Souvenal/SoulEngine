@@ -23,7 +23,9 @@ export CVar<Int32> CVarWindowResolutionY{"Window.ResolutionY", 720, "Window heig
 /// class.
 export class IWindowSystem {
   public:
-    IWindowSystem()          = default;
+    IWindowSystem() = default;
+
+    /// @brief Release the window backend on the Game thread.
     virtual ~IWindowSystem() = default;
 
     IWindowSystem(const IWindowSystem&)                    = delete;
@@ -35,8 +37,6 @@ export class IWindowSystem {
     [[nodiscard]] virtual auto GetType() const -> WindowSystemType = 0;
 
     [[nodiscard]] virtual auto IsValid() const -> bool = 0;
-
-    virtual auto Shutdown() -> void = 0;
 
     /// @brief Advance one window-system frame and publish input events.
     ///

@@ -27,8 +27,6 @@ export class GlfwWindowSystem final : public IWindowSystem {
 
     [[nodiscard]] static auto Create() -> std::expected<UPtr<GlfwWindowSystem>, ErrorMessage>;
 
-    auto Shutdown() -> void override;
-
     [[nodiscard]] auto GetType() const -> WindowSystemType override;
 
     [[nodiscard]] auto IsValid() const -> bool override;
@@ -61,8 +59,8 @@ export class GlfwWindowSystem final : public IWindowSystem {
 
     static auto OnMouseButton(GLFWwindow* Win, int Button, int Action, int /*Mods*/) -> void;
 
-    GLFWwindow*       m_Window       = nullptr;
-    bool              m_bInitialized = false;
+    GLFWwindow*       m_Window            = nullptr;
+    bool              m_IsGlfwInitialized = false;
     String            m_Title;
     FramebufferExtent m_Extent; ///< Current framebuffer extent (kept in sync on resize)
     std::array<std::queue<InputTransition>, magic_enum::enum_count<WindowKey>()>         m_KeySequences         = {};
