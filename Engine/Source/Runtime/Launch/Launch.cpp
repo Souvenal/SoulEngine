@@ -120,10 +120,12 @@ auto EngineLoop::Init() -> std::expected<void, ErrorMessage> {
         // Cross-frame render-graph facilities (pipeline registry + transient render-target pool)
         RenderGraph::Get().Init();
         const auto InitialRenderer = CVarRenderDefaultRenderer.Get();
-        if (auto Result = SelectRenderer(InitialRenderer); !Result)
-            return std::unexpected(Result.error().Append("Default renderer selection failed"));
-        LogInfo("Renderer '{}' initialized successfully", InitialRenderer);
-        return {};
+        auto       Selection       = SelectRenderer(InitialRenderer).transform_error([](const ErrorMessage& Error) {
+            return Error.Append("Default renderer selection failed");
+        });
+        if (Selection)
+            LogInfo("Renderer '{}' initialized successfully", InitialRenderer);
+        return Selection;
     };
 
     const auto OpenStartupApplication = []() -> std::expected<void, ErrorMessage> {
