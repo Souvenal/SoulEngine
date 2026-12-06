@@ -41,6 +41,7 @@ import RHIVulkan.Profiling;
 import Core;
 import magic_enum;
 import WindowSystem;
+import WindowSystem.Glfw;
 
 namespace SoulEngine {
 
@@ -320,7 +321,7 @@ auto VulkanRenderDevice::Shutdown() -> std::expected<void, ErrorMessage> {
 auto VulkanRenderDevice::InitializeImGui(IWindowSystem* WindowSys) -> std::expected<void, ErrorMessage> {
     switch (WindowSys->GetType()) {
     case WindowSystemType::Glfw: {
-        auto* Window = static_cast<GlfwWindowSystem*>(WindowSys)->GetNativeHandle();
+        auto* Window = GetGlfwNativeHandle(*WindowSys);
         if (!ImGui_ImplGlfw_InitForVulkan(Window, true))
             return std::unexpected(ErrorMessage("ImGui GLFW platform backend initialization failed"));
         break;

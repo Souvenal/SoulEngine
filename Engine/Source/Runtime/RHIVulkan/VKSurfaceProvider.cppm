@@ -50,8 +50,8 @@ export class GlfwVulkanSurfaceProvider final : public IVulkanSurfaceProvider {
     [[nodiscard]] auto GetFramebufferExtent() const -> FramebufferExtent override;
 
   private:
-    GlfwWindowSystem* m_WindowSystem = nullptr;
-    GLFWwindow*       m_Window       = nullptr;
+    IWindowSystem* m_WindowSystem = nullptr;
+    GLFWwindow*    m_Window       = nullptr;
 };
 
 /// @brief Create the Vulkan surface adapter for @p WindowSys.

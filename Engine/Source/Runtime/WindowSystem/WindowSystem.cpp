@@ -1,13 +1,13 @@
 module WindowSystem;
 
 import Core;
+import WindowSystem.Glfw;
 import std;
 
 namespace SoulEngine {
 
 [[nodiscard]] auto CreateWindowSystem() -> std::expected<UPtr<IWindowSystem>, ErrorMessage> {
-    return GlfwWindowSystem::Create().transform(
-        [](UPtr<GlfwWindowSystem> Window) { return UPtr<IWindowSystem>{std::move(Window)}; });
+    return CreateGlfwWindowSystem();
 }
 
 } // namespace SoulEngine

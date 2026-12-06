@@ -6,7 +6,6 @@ import Core;
 
 export import WindowSystem.Types;
 export import WindowSystem.Interface;
-export import WindowSystem.Glfw;
 import std;
 
 namespace SoulEngine {

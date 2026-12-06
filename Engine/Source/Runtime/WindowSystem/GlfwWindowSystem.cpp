@@ -14,6 +14,58 @@ import std;
 
 namespace SoulEngine {
 
+class GlfwWindowSystem final : public IWindowSystem {
+  public:
+    GlfwWindowSystem() = default;
+    ~GlfwWindowSystem() override;
+
+    GlfwWindowSystem(const GlfwWindowSystem&)                    = delete;
+    auto operator=(const GlfwWindowSystem&) -> GlfwWindowSystem& = delete;
+    GlfwWindowSystem(GlfwWindowSystem&&)                         = delete;
+    auto operator=(GlfwWindowSystem&&) -> GlfwWindowSystem&      = delete;
+
+    [[nodiscard]] static auto Create() -> std::expected<UPtr<IWindowSystem>, ErrorMessage>;
+
+    [[nodiscard]] auto GetType() const -> WindowSystemType override;
+
+    [[nodiscard]] auto IsValid() const -> bool override;
+
+    [[nodiscard]] auto GetNativeHandle() const -> GLFWwindow*;
+
+    [[nodiscard]] auto GetEventDispatcher() -> entt::dispatcher& override;
+
+    [[nodiscard]] auto GetFramebufferExtent() const -> FramebufferExtent override;
+
+    [[nodiscard]] auto Tick() -> bool override;
+
+    auto SetCursorMode(CursorMode Mode) -> void override;
+
+  private:
+    enum class InputTransition {
+        Press,
+        Release,
+    };
+
+    static auto OnFramebufferResize(GLFWwindow* Win, int NewW, int NewH) -> void;
+
+    static auto OnWindowFocus(GLFWwindow* Win, int Focused) -> void;
+
+    static auto OnKey(GLFWwindow* Win, int Key, int /*Scancode*/, int Action, int /*Mods*/) -> void;
+
+    static auto OnScroll(GLFWwindow* Win, double XOffset, double YOffset) -> void;
+
+    static auto OnCursorPosition(GLFWwindow* Win, double XPosition, double YPosition) -> void;
+
+    static auto OnMouseButton(GLFWwindow* Win, int Button, int Action, int /*Mods*/) -> void;
+
+    GLFWwindow*       m_Window = nullptr;
+    String            m_Title;
+    FramebufferExtent m_Extent; ///< Current framebuffer extent (kept in sync on resize)
+    std::array<std::queue<InputTransition>, magic_enum::enum_count<WindowKey>()>         m_KeySequences         = {};
+    std::array<std::queue<InputTransition>, magic_enum::enum_count<WindowMouseButton>()> m_MouseButtonSequences = {};
+    CursorMode m_CursorMode = CursorMode::Normal;
+};
+
 auto GLFWErrorCallback(int ErrorCode, const char* Description) -> void {
     LogError("GLFW Error [0x{:08X}]: {}", ErrorCode, Description);
 }
@@ -83,8 +135,6 @@ auto GLFWErrorCallback(int ErrorCode, const char* Description) -> void {
     }
 }
 
-GlfwWindowSystem::GlfwWindowSystem(ConstructionKey) {}
-
 GlfwWindowSystem::~GlfwWindowSystem() {
     if (m_Window) {
         if (ImGui::GetCurrentContext() && ImGui::GetIO().BackendPlatformUserData)
@@ -95,7 +145,7 @@ GlfwWindowSystem::~GlfwWindowSystem() {
     glfwTerminate();
 }
 
-[[nodiscard]] auto GlfwWindowSystem::Create() -> std::expected<UPtr<GlfwWindowSystem>, ErrorMessage> {
+[[nodiscard]] auto GlfwWindowSystem::Create() -> std::expected<UPtr<IWindowSystem>, ErrorMessage> {
     glfwSetErrorCallback(&GLFWErrorCallback);
 
     if (!glfwInit()) {
@@ -103,7 +153,7 @@ GlfwWindowSystem::~GlfwWindowSystem() {
         glfwGetError(&Desc);
         return std::unexpected(ErrorMessage(Format("glfwInit failed: {}", Desc ? Desc : "unknown error")));
     }
-    auto Result = std::make_unique<GlfwWindowSystem>(ConstructionKey{});
+    auto Result = std::make_unique<GlfwWindowSystem>();
 
     // GLFW was originally designed to create an OpenGL context, and we need to tell it not to do so.
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
@@ -155,6 +205,14 @@ GlfwWindowSystem::~GlfwWindowSystem() {
 
 [[nodiscard]] auto GlfwWindowSystem::GetNativeHandle() const -> GLFWwindow* {
     return m_Window;
+}
+
+[[nodiscard]] auto CreateGlfwWindowSystem() -> std::expected<UPtr<IWindowSystem>, ErrorMessage> {
+    return GlfwWindowSystem::Create();
+}
+
+[[nodiscard]] auto GetGlfwNativeHandle(const IWindowSystem& WindowSystem) -> GLFWwindow* {
+    return static_cast<const GlfwWindowSystem&>(WindowSystem).GetNativeHandle();
 }
 
 [[nodiscard]] auto GlfwWindowSystem::GetEventDispatcher() -> entt::dispatcher& {

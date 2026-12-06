@@ -7,6 +7,7 @@ module RHIVulkan.SurfaceProvider;
 
 import magic_enum;
 import WindowSystem;
+import WindowSystem.Glfw;
 import RHI;
 import vulkan;
 import std;
@@ -14,10 +15,8 @@ import Core;
 
 namespace SoulEngine {
 
-GlfwVulkanSurfaceProvider::GlfwVulkanSurfaceProvider(IWindowSystem* WindowSys) {
-    m_WindowSystem = static_cast<GlfwWindowSystem*>(WindowSys);
-    m_Window       = m_WindowSystem->GetNativeHandle();
-}
+GlfwVulkanSurfaceProvider::GlfwVulkanSurfaceProvider(IWindowSystem* WindowSys)
+    : m_WindowSystem(WindowSys), m_Window(GetGlfwNativeHandle(*WindowSys)) {}
 
 auto GlfwVulkanSurfaceProvider::GetRequiredInstanceExtensions() const
     -> std::expected<std::vector<const char*>, ErrorMessage> {

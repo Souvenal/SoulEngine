@@ -18,9 +18,8 @@ export CVar<Int32> CVarWindowResolutionY{"Window.ResolutionY", 720, "Window heig
 /// All methods must be called from the engine main thread. Input state is updated by platform callbacks and
 /// published through the window event dispatcher once per frame.
 ///
-/// Implementations are concrete window backends (GLFW today; Cocoa, WinUI, etc. later). Backend adapters that
-/// need native objects and the ImGui GLFW backend dispatch on GetType() and static_cast to the concrete
-/// class.
+/// Implementations are concrete window backends (GLFW today; Cocoa, WinUI, etc. later). Backend adapters
+/// that need native objects select the corresponding backend interface using GetType().
 export class IWindowSystem {
   public:
     IWindowSystem() = default;
