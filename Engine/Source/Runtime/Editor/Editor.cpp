@@ -26,7 +26,13 @@ import std;
 namespace SoulEngine {
 
 Editor::~Editor() {
-    Shutdown();
+    if (m_BoundRenderDevice)
+        ReleaseRHIResources();
+    if (!m_ImGuiContext)
+        return;
+
+    ImGui::SetCurrentContext(m_ImGuiContext);
+    ImGui::DestroyContext(m_ImGuiContext);
 }
 
 auto Editor::Initialize() -> void {
@@ -88,17 +94,6 @@ auto Editor::ReleaseRHIResources() -> void {
     }
     m_EditorWorld.Shutdown();
     m_BoundRenderDevice = nullptr;
-}
-
-auto Editor::Shutdown() -> void {
-    if (m_BoundRenderDevice)
-        ReleaseRHIResources();
-    if (!m_ImGuiContext)
-        return;
-    ImGui::SetCurrentContext(m_ImGuiContext);
-    m_BoundWindowSystem = nullptr;
-    ImGui::DestroyContext(m_ImGuiContext);
-    m_ImGuiContext = nullptr;
 }
 
 auto Editor::RegisterPanel(String Name, UIPanelCallback Callback) -> void {

@@ -207,9 +207,6 @@ EngineLoop::~EngineLoop() {
 
     if (auto R = RHIRenderDevice::Destroy(); !R)
         LogError("RHI teardown failed:\n{}", R.error().ToString());
-    // The GLFW platform backend uses the editor's ImGui context during window teardown.
-    m_WindowSystem.reset();
-    m_Editor.Shutdown();
 }
 
 auto EngineLoop::SignalFatalError() -> void {

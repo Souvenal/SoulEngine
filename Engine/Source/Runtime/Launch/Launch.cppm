@@ -76,6 +76,7 @@ export class EngineLoop {
     // State
 
     Editor                                m_Editor;
+    // The window's platform backend uses the Editor's ImGui context during reverse-order destruction.
     UPtr<IWindowSystem>                   m_WindowSystem;
     std::chrono::steady_clock::time_point m_LastTickTime;
 
