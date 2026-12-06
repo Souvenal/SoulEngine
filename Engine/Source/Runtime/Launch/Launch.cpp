@@ -87,6 +87,11 @@ auto EngineLoop::Init() -> std::expected<void, ErrorMessage> {
 
     m_Editor.Initialize();
 
+    const auto CreateStartupWindow = []() -> std::expected<UPtr<IWindowSystem>, ErrorMessage> {
+        return CreateWindowSystem().transform_error(
+            [](const ErrorMessage& Error) { return Error.Append("Failed to create window system"); });
+    };
+
     const auto CreateRHIWithWindow = [this](UPtr<IWindowSystem> WindowSystem) -> std::expected<void, ErrorMessage> {
         m_WindowSystem = std::move(WindowSystem);
 
@@ -137,8 +142,7 @@ auto EngineLoop::Init() -> std::expected<void, ErrorMessage> {
         return {};
     };
 
-    return CreateWindowSystem()
-        .transform_error([](const ErrorMessage& Error) { return Error.Append("Failed to create window system"); })
+    return CreateStartupWindow()
         .and_then(CreateRHIWithWindow)
         .and_then(StartEditorPresentation)
         .and_then(StartDefaultRenderer)
