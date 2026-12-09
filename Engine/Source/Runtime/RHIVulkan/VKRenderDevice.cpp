@@ -71,25 +71,30 @@ auto VulkanRenderDevice::Initialize(IWindowSystem* WindowSys) -> std::expected<v
     // Read configuration from the CVars (TOML values were applied at launch)
     m_FramesInFlight = static_cast<uint32_t>(CVarRenderFramesInFlight.Get());
 
-    const auto SetupPresentation =
-        [this](UPtr<VulkanResourceContext>&& ResourceContext) -> std::expected<void, ErrorMessage> {
+    const auto SetupResourceContext = [this, WindowSys]() -> std::expected<void, ErrorMessage> {
         // VulkanResourceContext owns shared Vulkan services and is borrowed by resource factories through
         // this RenderDevice-held pointer.
-        m_ResourceContext = std::move(ResourceContext);
-
+        return VulkanResourceContext::Create(WindowSys, m_FramesInFlight)
+            .transform([this](UPtr<VulkanResourceContext>&& Context) { m_ResourceContext = std::move(Context); })
+            .transform_error(
+                [](const ErrorMessage& Error) { return Error.Append("VulkanResourceContext creation failed"); });
+    };
+    const auto SetupDescriptors = [this]() -> std::expected<void, ErrorMessage> {
         // Tracy GPU profiling
 
         // Global descriptor manager
-        auto DescriptorManager = VulkanDescriptorManager::Create(*m_ResourceContext);
-        if (!DescriptorManager)
-            return std::unexpected(DescriptorManager.error().Append("VulkanDescriptorManager creation failed"));
-        m_DescriptorManager = std::move(*DescriptorManager);
-
-        auto Swapchain = VulkanSwapchain::Create(*m_ResourceContext);
-        if (!Swapchain)
-            return std::unexpected(Swapchain.error().Append("VulkanSwapchain creation failed"));
+        return VulkanDescriptorManager::Create(*m_ResourceContext)
+            .transform([this](VulkanDescriptorManager&& Manager) { m_DescriptorManager = std::move(Manager); })
+            .transform_error(
+                [](const ErrorMessage& Error) { return Error.Append("VulkanDescriptorManager creation failed"); });
+    };
+    const auto SetupSwapchain = [this]() -> std::expected<void, ErrorMessage> {
+        return VulkanSwapchain::Create(*m_ResourceContext)
+            .transform([this](VulkanSwapchain&& Swapchain) { m_Swapchain = std::move(Swapchain); })
+            .transform_error([](const ErrorMessage& Error) { return Error.Append("VulkanSwapchain creation failed"); });
+    };
+    const auto SetupBackBuffer = [this]() -> std::expected<void, ErrorMessage> {
         // The logical texture borrows the device member's address for its lifetime.
-        m_Swapchain = std::move(*Swapchain);
         return m_Swapchain.CreateBackBuffer();
     };
     // VulkanFrameContext
@@ -99,63 +104,62 @@ auto VulkanRenderDevice::Initialize(IWindowSystem* WindowSys) -> std::expected<v
         m_FrameContext.clear();
         m_FrameContext.reserve(m_FramesInFlight);
         for (uint32_t i = 0; i < m_FramesInFlight; ++i) {
-            auto Frame = VulkanFrameContext::Create(*m_ResourceContext, i);
-            if (!Frame)
-                return std::unexpected(Frame.error().Append("VulkanFrameContext creation failed"));
-            m_FrameContext.push_back(std::move(*Frame));
+            auto Result =
+                VulkanFrameContext::Create(*m_ResourceContext, i)
+                    .transform([this](VulkanFrameContext&& Frame) { m_FrameContext.push_back(std::move(Frame)); })
+                    .transform_error(
+                        [](const ErrorMessage& Error) { return Error.Append("VulkanFrameContext creation failed"); });
+            if (!Result)
+                return Result;
         }
         return {};
     };
     const auto SetupStaging = [this]() -> std::expected<void, ErrorMessage> {
         // Staging belt: the shared frame-start upload staging, borrowed by both managers
-        auto StagingBelt = VulkanStagingBelt::Create(*m_ResourceContext,
-                                                     static_cast<Uint64>(CVarRhiVulkanStagingRingBufferSize.Get()));
-        if (!StagingBelt)
-            return std::unexpected(StagingBelt.error().Append("VulkanStagingBelt creation failed"));
-        m_StagingBelt = std::move(*StagingBelt);
-        return {};
+        return VulkanStagingBelt::Create(*m_ResourceContext,
+                                         static_cast<Uint64>(CVarRhiVulkanStagingRingBufferSize.Get()))
+            .transform([this](VulkanStagingBelt&& Belt) { m_StagingBelt = std::move(Belt); })
+            .transform_error(
+                [](const ErrorMessage& Error) { return Error.Append("VulkanStagingBelt creation failed"); });
     };
     const auto SetupBuffers = [this]() -> std::expected<void, ErrorMessage> {
         // Buffer manager: transient belts, upload front-end, creation dispatch
-        auto BufferManager = VulkanBufferManager::Create(*m_ResourceContext,
-                                                         static_cast<Uint64>(CVarRhiVulkanUniformBeltSize.Get()),
-                                                         static_cast<Uint64>(CVarRhiVulkanShaderStorageBeltSize.Get()),
-                                                         m_StagingBelt);
-        if (!BufferManager)
-            return std::unexpected(BufferManager.error().Append("VulkanBufferManager creation failed"));
-        m_BufferManager = std::move(*BufferManager);
-        return {};
+        return VulkanBufferManager::Create(*m_ResourceContext,
+                                           static_cast<Uint64>(CVarRhiVulkanUniformBeltSize.Get()),
+                                           static_cast<Uint64>(CVarRhiVulkanShaderStorageBeltSize.Get()),
+                                           m_StagingBelt)
+            .transform([this](VulkanBufferManager&& Manager) { m_BufferManager = std::move(Manager); })
+            .transform_error(
+                [](const ErrorMessage& Error) { return Error.Append("VulkanBufferManager creation failed"); });
     };
     const auto SetupTextures = [this]() -> std::expected<void, ErrorMessage> {
         // Texture manager: creation dispatch and the upload front-end
-        auto TextureManager = VulkanTextureManager::Create(*m_ResourceContext, m_StagingBelt);
-        if (!TextureManager)
-            return std::unexpected(TextureManager.error().Append("VulkanTextureManager creation failed"));
-        m_TextureManager = std::move(*TextureManager);
-        return {};
+        return VulkanTextureManager::Create(*m_ResourceContext, m_StagingBelt)
+            .transform([this](VulkanTextureManager&& Manager) { m_TextureManager = std::move(Manager); })
+            .transform_error(
+                [](const ErrorMessage& Error) { return Error.Append("VulkanTextureManager creation failed"); });
     };
     const auto SetupAccelerationStructures = [this]() -> std::expected<void, ErrorMessage> {
         // AS manager: creation, the frame-start build batch, the AS rings
-        auto AccelerationStructureManager =
-            VulkanAccelerationStructureManager::Create(*m_ResourceContext,
-                                                       static_cast<Uint64>(CVarRhiVulkanASScratchRingSize.Get()),
-                                                       static_cast<Uint64>(CVarRhiVulkanASInstanceRingSize.Get()));
-        if (!AccelerationStructureManager)
-            return std::unexpected(
-                AccelerationStructureManager.error().Append("VulkanAccelerationStructureManager creation failed"));
-        m_AccelerationStructureManager = std::move(*AccelerationStructureManager);
-        return {};
+        return VulkanAccelerationStructureManager::Create(*m_ResourceContext,
+                                                          static_cast<Uint64>(CVarRhiVulkanASScratchRingSize.Get()),
+                                                          static_cast<Uint64>(CVarRhiVulkanASInstanceRingSize.Get()))
+            .transform([this](VulkanAccelerationStructureManager&& Manager) {
+                m_AccelerationStructureManager = std::move(Manager);
+            })
+            .transform_error([](const ErrorMessage& Error) {
+                return Error.Append("VulkanAccelerationStructureManager creation failed");
+            });
     };
     const auto SetupImGui = [this, WindowSys]() -> std::expected<void, ErrorMessage> {
         return InitializeImGui(WindowSys).transform_error(
             [](const ErrorMessage& Error) { return Error.Append("Vulkan Dear ImGui renderer initialization failed"); });
     };
 
-    auto Setup = VulkanResourceContext::Create(WindowSys, m_FramesInFlight)
-                     .transform_error([](const ErrorMessage& Error) {
-                         return Error.Append("VulkanResourceContext creation failed");
-                     })
-                     .and_then(SetupPresentation)
+    auto Setup = SetupResourceContext()
+                     .and_then(SetupDescriptors)
+                     .and_then(SetupSwapchain)
+                     .and_then(SetupBackBuffer)
                      .and_then(SetupFrameSlots)
                      .and_then(SetupStaging)
                      .and_then(SetupBuffers)
