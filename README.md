@@ -9,7 +9,7 @@ The project structure is inspired by Unreal Engine's modular design (see the `En
 
 ## Contributions
 
-SoulEngine uses AI agents to help with implementation, testing, and drafting. The maintainer sets the direction, reviews changes, and decides what merges. See the [contribution guide](CONTRIBUTING.md) for how pull requests credit agent work.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to propose a change, submit it for review, and disclose substantive AI assistance.
 
 ## Design Pillars
 

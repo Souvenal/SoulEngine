@@ -4,9 +4,13 @@ Guidance for AI agents on this repo.
 
 ## Development Workflow
 
-Never edit files in the primary worktree. Every agent-initiated change — code, documentation, comments, glossary, ADR, CI, configuration — starts with a GitHub issue and a dedicated worktree; this includes writes produced during design-discussion sessions. Independent changes start from fetched `origin/main`. Before implementing, reviewing, or rebasing dependent capability branches, read the [stack workflow](docs/development/branch-model.md#dependent-capability-stacks). Follow [`docs/development/dev-workflow.md`](docs/development/dev-workflow.md) for issue-first scope discussion, dedicated worktrees, review handoff, maintainer approval, integration, and cleanup.
+Never edit files in the primary worktree. Follow the [shared development workflow](docs/development/dev-workflow.md) for all changes, including documentation and edits made during design discussion.
 
-**Ticket work:** before planning, implementing, or resuming an issue, follow [issue-context recovery](docs/agents/agent-workflow.md#issue-context-recovery). **Session close:** `/handoff` or a request to wrap up invokes [session handoff](docs/agents/agent-workflow.md#session-handoff). **Delegation:** before dispatching subagents, follow the [subagent role registry](docs/agents/agent-workflow.md#subagent-role-registry).
+- **Ticket work.** Before planning, implementing, reviewing, or resuming an issue, complete [issue-context recovery](docs/agents/agent-workflow.md#issue-context-recovery).
+- **Stacked branches.** Before implementing, reviewing, or rebasing dependent branches, read the [shared stack workflow](docs/development/branch-model.md#dependent-capability-stacks) and the [agent instructions for stacks](docs/agents/agent-workflow.md#stacked-changes).
+- **Publication.** Before publishing an issue, PR, or comment, follow [agent publication](docs/agents/agent-workflow.md#publication-on-behalf-of-the-maintainer).
+- **Session close.** Follow [session handoff](docs/agents/agent-workflow.md#session-handoff) when asked to wrap up or on `/handoff`.
+- **Delegation.** Before dispatching subagents, follow the [subagent role registry](docs/agents/agent-workflow.md#subagent-role-registry).
 
 ## Build & Run
 
