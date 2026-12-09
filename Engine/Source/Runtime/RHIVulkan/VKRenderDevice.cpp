@@ -71,14 +71,12 @@ auto VulkanRenderDevice::Initialize(IWindowSystem* WindowSys) -> std::expected<v
     // Read configuration from the CVars (TOML values were applied at launch)
     m_FramesInFlight = static_cast<uint32_t>(CVarRenderFramesInFlight.Get());
 
-    // VulkanResourceContext owns shared Vulkan services and is borrowed by resource factories through
-    // this RenderDevice-held pointer.
-    auto ResourceContext = VulkanResourceContext::Create(WindowSys, m_FramesInFlight);
-    if (!ResourceContext)
-        return std::unexpected(ResourceContext.error().Append("VulkanResourceContext creation failed"));
-    m_ResourceContext = std::move(*ResourceContext);
+    const auto SetupPresentation =
+        [this](UPtr<VulkanResourceContext>&& ResourceContext) -> std::expected<void, ErrorMessage> {
+        // VulkanResourceContext owns shared Vulkan services and is borrowed by resource factories through
+        // this RenderDevice-held pointer.
+        m_ResourceContext = std::move(ResourceContext);
 
-    const auto SetupPresentation = [this]() -> std::expected<void, ErrorMessage> {
         // Tracy GPU profiling
 
         // Global descriptor manager
@@ -153,7 +151,11 @@ auto VulkanRenderDevice::Initialize(IWindowSystem* WindowSys) -> std::expected<v
             [](const ErrorMessage& Error) { return Error.Append("Vulkan Dear ImGui renderer initialization failed"); });
     };
 
-    auto Setup = SetupPresentation()
+    auto Setup = VulkanResourceContext::Create(WindowSys, m_FramesInFlight)
+                     .transform_error([](const ErrorMessage& Error) {
+                         return Error.Append("VulkanResourceContext creation failed");
+                     })
+                     .and_then(SetupPresentation)
                      .and_then(SetupFrameSlots)
                      .and_then(SetupStaging)
                      .and_then(SetupBuffers)
