@@ -46,12 +46,9 @@ UPtr<Application> g_CurrentApplication = nullptr;
 /// @brief Open an application immediately, preserving the current application
 /// when the requested application cannot be created or loaded.
 [[nodiscard]] auto OpenApplication(StringView Name) -> std::expected<void, ErrorMessage> {
-    auto NewApplication = Application::Create(Name);
-    if (!NewApplication)
-        return std::unexpected(NewApplication.error().Append("Application creation failed"));
-
-    g_CurrentApplication = std::move(*NewApplication);
-    return {};
+    return Application::Create(Name)
+        .transform([](UPtr<Application>&& NewApplication) { g_CurrentApplication = std::move(NewApplication); })
+        .transform_error([](const ErrorMessage& Error) { return Error.Append("Application creation failed"); });
 }
 
 /// @brief Return the currently active application, or null before startup and

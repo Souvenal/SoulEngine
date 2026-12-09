@@ -36,12 +36,11 @@ RayTracingRenderer::~RayTracingRenderer() {
 }
 
 [[nodiscard]] auto RayTracingRenderer::OnAttach() -> std::expected<void, ErrorMessage> {
-    auto SamplerLinear = RHIRenderDevice::Get().CreateSampler("Renderer/RayTracing/Sampler/Linear",
-                                                              {.Profile = RHISamplerProfile::LinearRepeat});
-    if (!SamplerLinear)
-        return std::unexpected(SamplerLinear.error().Append("Ray-tracing linear sampler creation failed"));
-    m_SamplerLinear = std::move(*SamplerLinear);
-    return {};
+    return RHIRenderDevice::Get()
+        .CreateSampler("Renderer/RayTracing/Sampler/Linear", {.Profile = RHISamplerProfile::LinearRepeat})
+        .transform([this](RHIRef<RHISampler>&& Sampler) { m_SamplerLinear = std::move(Sampler); })
+        .transform_error(
+            [](const ErrorMessage& Error) { return Error.Append("Ray-tracing linear sampler creation failed"); });
 }
 
 auto RayTracingRenderer::OnDetach() -> void {

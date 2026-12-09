@@ -217,19 +217,17 @@ auto VulkanResourceContext::Create(IWindowSystem* WindowSys, Uint32 FramesInFlig
     const auto        CreateSurface = [&Result]() -> std::expected<void, ErrorMessage> {
         // Surface must exist before PickPhysicalDevice so we can verify surface presentation support via
         // getSurfaceSupportKHR.
-        auto Surface = Result->m_SurfaceProvider->CreateSurface(Result->m_Instance);
-        if (!Surface)
-            return std::unexpected(Surface.error().Append("Failed to create Vulkan presentation surface"));
-        Result->m_Surface = std::move(*Surface);
-        return {};
+        return Result->m_SurfaceProvider->CreateSurface(Result->m_Instance)
+            .transform([&Result](vk::raii::SurfaceKHR&& Surface) { Result->m_Surface = std::move(Surface); })
+            .transform_error(
+                [](const ErrorMessage& Error) { return Error.Append("Failed to create Vulkan presentation surface"); });
     };
     const auto CreateTimeline = [&Result]() -> std::expected<void, ErrorMessage> {
-        auto Timeline = VulkanTimelineSemaphore::Create(
-            Result->m_Device, &Result->m_DebugUtils, "Internal/Semaphore/GraphicsTimeline");
-        if (!Timeline)
-            return std::unexpected(Timeline.error().Append("Vulkan graphics timeline creation failed"));
-        Result->m_Timeline = std::move(*Timeline);
-        return {};
+        return VulkanTimelineSemaphore::Create(
+                   Result->m_Device, &Result->m_DebugUtils, "Internal/Semaphore/GraphicsTimeline")
+            .transform([&Result](VulkanTimelineSemaphore&& Timeline) { Result->m_Timeline = std::move(Timeline); })
+            .transform_error(
+                [](const ErrorMessage& Error) { return Error.Append("Vulkan graphics timeline creation failed"); });
     };
     auto Setup =
         Result->CreateInstance(Context)

@@ -87,14 +87,13 @@ auto EngineLoop::Init() -> std::expected<void, ErrorMessage> {
 
     m_Editor.Initialize();
 
-    const auto CreateStartupWindow = []() -> std::expected<UPtr<IWindowSystem>, ErrorMessage> {
-        return CreateWindowSystem().transform_error(
-            [](const ErrorMessage& Error) { return Error.Append("Failed to create window system"); });
+    const auto CreateStartupWindow = [this]() -> std::expected<void, ErrorMessage> {
+        return CreateWindowSystem()
+            .transform([this](UPtr<IWindowSystem>&& WindowSystem) { m_WindowSystem = std::move(WindowSystem); })
+            .transform_error([](const ErrorMessage& Error) { return Error.Append("Failed to create window system"); });
     };
 
-    const auto CreateRHIWithWindow = [this](UPtr<IWindowSystem> WindowSystem) -> std::expected<void, ErrorMessage> {
-        m_WindowSystem = std::move(WindowSystem);
-
+    const auto CreateRHIWithWindow = [this]() -> std::expected<void, ErrorMessage> {
         // RHI context — process-wide singleton
         const auto Backend = CVarRenderRHI.Get();
         return RHIRenderDevice::Create(Backend, m_WindowSystem.get()).transform_error([](const ErrorMessage& Error) {

@@ -46,12 +46,14 @@ auto VulkanUniformBelt::Create(const VulkanResourceContext& Context, StringView 
     const auto Alignment =
         std::max(static_cast<Uint64>(VulkanCapability::Get().GetProperties().limits.minUniformBufferOffsetAlignment),
                  VulkanRingBuffer::kMinAlignment);
-    auto Ring = VulkanRingBuffer::Create(Context, Name, vk::BufferUsageFlagBits::eUniformBuffer, Capacity, Alignment);
-    if (!Ring)
-        return std::unexpected(Ring.error().Append("VulkanUniformBelt: ring creation failed"));
-    VulkanUniformBelt Belt;
-    Belt.m_Ring = std::move(*Ring);
-    return Belt;
+    return VulkanRingBuffer::Create(Context, Name, vk::BufferUsageFlagBits::eUniformBuffer, Capacity, Alignment)
+        .transform([](VulkanRingBuffer&& Ring) {
+            VulkanUniformBelt Belt;
+            Belt.m_Ring = std::move(Ring);
+            return Belt;
+        })
+        .transform_error(
+            [](const ErrorMessage& Error) { return Error.Append("VulkanUniformBelt: ring creation failed"); });
 }
 
 auto VulkanUniformBelt::Allocate(Uint64 Size) -> std::expected<RingAllocation, ErrorMessage> {
@@ -75,17 +77,18 @@ auto VulkanShaderStorageBelt::Create(const VulkanResourceContext& Context, Strin
     const auto Alignment =
         std::max(static_cast<Uint64>(VulkanCapability::Get().GetProperties().limits.minStorageBufferOffsetAlignment),
                  VulkanRingBuffer::kMinAlignment);
-    auto Ring =
-        VulkanRingBuffer::Create(Context,
-                                 Name,
-                                 vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eIndirectBuffer,
-                                 Capacity,
-                                 Alignment);
-    if (!Ring)
-        return std::unexpected(Ring.error().Append("VulkanShaderStorageBelt: ring creation failed"));
-    VulkanShaderStorageBelt Belt;
-    Belt.m_Ring = std::move(*Ring);
-    return Belt;
+    return VulkanRingBuffer::Create(Context,
+                                    Name,
+                                    vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eIndirectBuffer,
+                                    Capacity,
+                                    Alignment)
+        .transform([](VulkanRingBuffer&& Ring) {
+            VulkanShaderStorageBelt Belt;
+            Belt.m_Ring = std::move(Ring);
+            return Belt;
+        })
+        .transform_error(
+            [](const ErrorMessage& Error) { return Error.Append("VulkanShaderStorageBelt: ring creation failed"); });
 }
 
 auto VulkanShaderStorageBelt::Allocate(Uint64 Size) -> std::expected<RingAllocation, ErrorMessage> {
