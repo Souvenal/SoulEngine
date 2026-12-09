@@ -1,7 +1,6 @@
 name: CI
 
-# Verify the project configures and builds on each supported hosted platform. Build verification only
-# for this iteration; tests, artifacts, and further platforms are deliberate follow-ups.
+# Compile and link the engine and registered test targets on each supported hosted platform.
 
 on:
   push:
@@ -107,9 +106,8 @@ jobs:
       - name: Configure
         run: xmake f -y -m release
 
-      # Default targets only; test targets are excluded by set_default(false).
-      - name: Build
-        run: xmake -y
+      - name: Build engine and test targets
+        run: xmake -y -a
 
   build-windows:
     name: build-windows
@@ -154,8 +152,8 @@ jobs:
       - name: Configure
         run: xmake f -y -m release
 
-      - name: Build
-        run: xmake -y
+      - name: Build engine and test targets
+        run: xmake -y -a
 
   # Accept successful builds and expected Markdown-only skips; all other outcomes fail the stable repository gate.
   ci-result:

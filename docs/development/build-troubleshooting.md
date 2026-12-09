@@ -18,9 +18,9 @@ xmake -y        # build
 
 Do NOT keep digging through linker logs while configuration is broken — fix configuration first; the link errors disappear with it.
 
-## Module-BMI staleness: "definition of module 'X' is not available"
+## Stale module dependency scans
 
-**Signature.** An implementation unit (`*.cpp`) cannot find the BMI of a module it imports, or a newly added `import` in an interface unit is not visible to consumers, even though the module sources are correct.
+**Signature.** A source file cannot import an existing module after its dependencies change. Clang may report `definition of module 'X' is not available` or `fatal error: module 'RenderGraph.PipelineRegistry' not found`.
 
 **Cause.** xmake's cached module dependency scan predates the import change.
 
@@ -28,7 +28,20 @@ Do NOT keep digging through linker logs while configuration is broken — fix co
 
 1. Rebuild the affected targets narrowly: `xmake -y <TargetA> <TargetB>`.
 2. Regenerate the scan of the owning module: `xmake -y -r <Module>`.
-3. Reconfigure: `xmake f -c -y`, then rebuild.
+3. Reconfigure in the worktree's existing build mode, then rebuild. For a release worktree, use `xmake f -c -y -m release`. This recovered the RenderGraph test target after a rebase when the targeted rebuilds failed.
+
+## Clang frontend crash while compiling Editor
+
+**Signature.** On macOS with Clang 23.1.4, compiling Editor source files after a rebase repeatedly reported `clang frontend command failed due to signal`.
+
+**Verified recovery.** Clean only the Editor targets, then rebuild and run the SettingsPanel suite.
+
+```bash
+xmake clean Editor Editor.Impl
+xmake test --output-on-failure 'TestsForEditor_SettingsPanel/*'
+```
+
+This recovered the suite in the affected worktrees. The compiler crash's root cause remains unconfirmed.
 
 ## `xmake clean --all` is not a troubleshooting tool
 
