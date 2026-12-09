@@ -36,12 +36,11 @@ RayTracingRenderer::~RayTracingRenderer() {
 }
 
 [[nodiscard]] auto RayTracingRenderer::OnAttach() -> std::expected<void, ErrorMessage> {
-    auto SamplerLinear = RHIRenderDevice::Get().CreateSampler("Renderer/RayTracing/Sampler/Linear",
-                                                              {.Profile = RHISamplerProfile::LinearRepeat});
-    if (!SamplerLinear)
-        return std::unexpected(SamplerLinear.error().Append("Ray-tracing linear sampler creation failed"));
-    m_SamplerLinear = std::move(*SamplerLinear);
-    return {};
+    return RHIRenderDevice::Get()
+        .CreateSampler("Renderer/RayTracing/Sampler/Linear", {.Profile = RHISamplerProfile::LinearRepeat})
+        .transform([this](RHIRef<RHISampler>&& Sampler) { m_SamplerLinear = std::move(Sampler); })
+        .transform_error(
+            [](const ErrorMessage& Error) { return Error.Append("Ray-tracing linear sampler creation failed"); });
 }
 
 auto RayTracingRenderer::OnDetach() -> void {
@@ -88,13 +87,23 @@ auto RayTracingRenderer::OnDetach() -> void {
             .Blas      = DrawData.GeometryBlas[Instance.GeometryID],
             .Transform = Instance.WorldTransform,
         });
-    auto Tlas = RHIRenderDevice::Get().CreateTopLevelAccelerationStructure(
-        "Renderer/RayTracing/Tlas", RHITopLevelAccelerationStructureDesc{.Instances = std::move(TlasInstances)});
-    if (!Tlas)
-        return std::unexpected(Tlas.error().Append("Ray-tracing TLAS creation failed"));
+    auto&      Device     = RHIRenderDevice::Get();
     // Frame-affined build task: the TLAS builds at frame start, after the BLAS batch and ahead of every pass.
-    if (auto R = RHIRenderDevice::Get().BuildTlas(*Tlas); !R)
-        return std::unexpected(R.error().Append("Ray-tracing TLAS build enqueue failed"));
+    const auto QueueBuild = [&Device](RHIRef<RHITopLevelAccelerationStructure>&& Tlas)
+        -> std::expected<RHIRef<RHITopLevelAccelerationStructure>, ErrorMessage> {
+        return Device.BuildTlas(Tlas)
+            .transform_error(
+                [](const ErrorMessage& Error) { return Error.Append("Ray-tracing TLAS build enqueue failed"); })
+            .transform([&Tlas] { return std::move(Tlas); });
+    };
+    auto Tlas =
+        Device
+            .CreateTopLevelAccelerationStructure(
+                "Renderer/RayTracing/Tlas", RHITopLevelAccelerationStructureDesc{.Instances = std::move(TlasInstances)})
+            .transform_error([](const ErrorMessage& Error) { return Error.Append("Ray-tracing TLAS creation failed"); })
+            .and_then(QueueBuild);
+    if (!Tlas)
+        return std::unexpected(std::move(Tlas.error()));
 
     // Frame constants
     const auto FrameData = RayTracingFrameConstants{
@@ -196,12 +205,13 @@ auto RayTracingRenderer::OnDetach() -> void {
             },
     });
 
-    auto PassList = Graph.Compile();
-    if (!PassList)
-        return std::unexpected(PassList.error().Append("RayTracingRenderer frame graph compile failed"));
-    Result.PassGraphs.push_back(std::move(*PassList));
-
-    return Result;
+    return Graph.Compile()
+        .transform_error(
+            [](const ErrorMessage& Error) { return Error.Append("RayTracingRenderer frame graph compile failed"); })
+        .transform([&Result](RHIPassGraph&& Passes) {
+            Result.PassGraphs.push_back(std::move(Passes));
+            return std::move(Result);
+        });
 }
 
 [[nodiscard]] auto RayTracingRenderer::FilterInstances(std::span<const InstanceRecord> SourceInstances)

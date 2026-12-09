@@ -905,22 +905,30 @@ auto VulkanRayTracingPipeline::Create(const VulkanResourceContext&     Context,
             ErrorMessage(Format("Failed to query ray-tracing shader group handles: {}", vk::to_string(HandleResult))));
     }
 
-    auto SbtLayout =
-        VulkanCreateShaderBindingTableLayout(Properties.shaderGroupHandleSize,
-                                             Properties.shaderGroupHandleAlignment,
-                                             Properties.shaderGroupBaseAlignment,
-                                             Properties.maxShaderGroupStride,
-                                             1,
-                                             static_cast<Uint32>(ShaderStates->GroupIndices.Miss.size()),
-                                             static_cast<Uint32>(ShaderStates->GroupIndices.Hit.size()),
-                                             static_cast<Uint32>(ShaderStates->GroupIndices.Callable.size()));
-    if (!SbtLayout)
-        return std::unexpected(SbtLayout.error().Append("Failed to calculate shader-binding-table layout"));
-
-    auto SbtData = PopulateShaderBindingTableData(
-        Handles, Properties.shaderGroupHandleSize, ShaderStates->GroupIndices, *SbtLayout);
-    if (!SbtData)
-        return std::unexpected(SbtData.error().Append("Failed to populate shader-binding-table records"));
+    const auto PopulateTable = [&](VulkanShaderBindingTableLayout&& Layout)
+        -> std::expected<std::pair<VulkanShaderBindingTableLayout, std::vector<Uint8>>, ErrorMessage> {
+        return PopulateShaderBindingTableData(
+                   Handles, Properties.shaderGroupHandleSize, ShaderStates->GroupIndices, Layout)
+            .transform_error([](const ErrorMessage& Error) {
+                return Error.Append("Failed to populate shader-binding-table records");
+            })
+            .transform([&Layout](std::vector<Uint8>&& Data) { return std::pair{std::move(Layout), std::move(Data)}; });
+    };
+    auto Sbt = VulkanCreateShaderBindingTableLayout(Properties.shaderGroupHandleSize,
+                                                    Properties.shaderGroupHandleAlignment,
+                                                    Properties.shaderGroupBaseAlignment,
+                                                    Properties.maxShaderGroupStride,
+                                                    1,
+                                                    static_cast<Uint32>(ShaderStates->GroupIndices.Miss.size()),
+                                                    static_cast<Uint32>(ShaderStates->GroupIndices.Hit.size()),
+                                                    static_cast<Uint32>(ShaderStates->GroupIndices.Callable.size()))
+                   .transform_error([](const ErrorMessage& Error) {
+                       return Error.Append("Failed to calculate shader-binding-table layout");
+                   })
+                   .and_then(PopulateTable);
+    if (!Sbt)
+        return std::unexpected(std::move(Sbt.error()));
+    auto& [SbtLayout, SbtData] = *Sbt;
 
     // Device-local SBT storage with the base address aligned at creation, so the strided regions bake
     // below without a post-hoc alignment check. The packed bytes ride a frame-affined task to the
@@ -928,7 +936,7 @@ auto VulkanRayTracingPipeline::Create(const VulkanResourceContext&     Context,
     // order. The SBT read access is outside the RHIBufferUsage vocabulary, so the explicit-access belt
     // entry supplies eShaderRead directly.
     const vk::BufferCreateInfo SbtCI{
-        .size        = SbtLayout->TotalSize,
+        .size        = SbtLayout.TotalSize,
         .usage       = vk::BufferUsageFlagBits::eShaderBindingTableKHR | vk::BufferUsageFlagBits::eShaderDeviceAddress |
                        vk::BufferUsageFlagBits::eTransferDst,
         .sharingMode = vk::SharingMode::eExclusive,
@@ -951,7 +959,7 @@ auto VulkanRayTracingPipeline::Create(const VulkanResourceContext&     Context,
         Context.GetDevice().getBufferAddress(vk::BufferDeviceAddressInfo{.buffer = SbtBuffer});
 
     auto EnqueueResult = TaskGraph::Get().EnqueueFrameTask(
-        ThreadQueue::RHI, [&Staging, Name = String(Name), SbtBuffer, Data = std::move(*SbtData)]() mutable {
+        ThreadQueue::RHI, [&Staging, Name = String(Name), SbtBuffer, Data = std::move(SbtData)]() mutable {
             Staging.EnqueueBufferUpload(
                 Name, SbtBuffer, vk::AccessFlagBits2::eShaderRead, std::as_bytes(std::span{Data}));
         });
@@ -966,10 +974,10 @@ auto VulkanRayTracingPipeline::Create(const VulkanResourceContext&     Context,
     Result->m_DeferredQueue       = &Context.GetDeferredDeletionQueue();
     Result->m_SbtBuffer           = SbtBuffer;
     Result->m_SbtAllocation       = SbtAllocation;
-    Result->m_RayGenerationRegion = MakeRegion(SbtAddress, SbtLayout->RayGeneration);
-    Result->m_MissRegion          = MakeRegion(SbtAddress, SbtLayout->Miss);
-    Result->m_HitRegion           = MakeRegion(SbtAddress, SbtLayout->Hit);
-    Result->m_CallableRegion      = MakeRegion(SbtAddress, SbtLayout->Callable);
+    Result->m_RayGenerationRegion = MakeRegion(SbtAddress, SbtLayout.RayGeneration);
+    Result->m_MissRegion          = MakeRegion(SbtAddress, SbtLayout.Miss);
+    Result->m_HitRegion           = MakeRegion(SbtAddress, SbtLayout.Hit);
+    Result->m_CallableRegion      = MakeRegion(SbtAddress, SbtLayout.Callable);
     return Result;
 }
 

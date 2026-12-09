@@ -146,13 +146,14 @@ auto VulkanBottomLevelAccelerationStructure::Create(const VulkanResourceContext&
     const std::array<Uint32, 1> PrimitiveCounts{PrimitiveCount};
     const auto                  Sizes = Context.GetDevice().getAccelerationStructureBuildSizesKHR(
         vk::AccelerationStructureBuildTypeKHR::eDevice, SizeQueryCI, PrimitiveCounts);
-    auto Native = VulkanNativeAccelerationStructure::Create(
-        Context, vk::AccelerationStructureTypeKHR::eBottomLevel, Sizes.accelerationStructureSize, Name);
-    if (!Native)
-        return std::unexpected(Native.error().Append("Failed to allocate BLAS storage"));
-    Result->m_Native      = std::move(*Native);
-    Result->m_ScratchSize = Sizes.buildScratchSize;
-    return UPtr<RHIBottomLevelAccelerationStructure>{std::move(Result)};
+    return VulkanNativeAccelerationStructure::Create(
+               Context, vk::AccelerationStructureTypeKHR::eBottomLevel, Sizes.accelerationStructureSize, Name)
+        .transform([&Result, &Sizes](UPtr<VulkanNativeAccelerationStructure>&& Native) {
+            Result->m_Native      = std::move(Native);
+            Result->m_ScratchSize = Sizes.buildScratchSize;
+            return UPtr<RHIBottomLevelAccelerationStructure>{std::move(Result)};
+        })
+        .transform_error([](const ErrorMessage& Error) { return Error.Append("Failed to allocate BLAS storage"); });
 }
 
 auto VulkanBottomLevelAccelerationStructure::BakeBuildEntry(RHIRef<RHIBottomLevelAccelerationStructure> Self) const
@@ -215,13 +216,14 @@ auto VulkanTopLevelAccelerationStructure::Create(const VulkanResourceContext&   
     const std::array<Uint32, 1> PrimitiveCounts{static_cast<Uint32>(Result->m_Instances.size())};
     const auto                  Sizes = Context.GetDevice().getAccelerationStructureBuildSizesKHR(
         vk::AccelerationStructureBuildTypeKHR::eDevice, SizingCI, PrimitiveCounts);
-    auto Native = VulkanNativeAccelerationStructure::Create(
-        Context, vk::AccelerationStructureTypeKHR::eTopLevel, Sizes.accelerationStructureSize, Name);
-    if (!Native)
-        return std::unexpected(Native.error().Append("Failed to allocate TLAS storage"));
-    Result->m_Native      = std::move(*Native);
-    Result->m_ScratchSize = Sizes.buildScratchSize;
-    return UPtr<RHITopLevelAccelerationStructure>{std::move(Result)};
+    return VulkanNativeAccelerationStructure::Create(
+               Context, vk::AccelerationStructureTypeKHR::eTopLevel, Sizes.accelerationStructureSize, Name)
+        .transform([&Result, &Sizes](UPtr<VulkanNativeAccelerationStructure>&& Native) {
+            Result->m_Native      = std::move(Native);
+            Result->m_ScratchSize = Sizes.buildScratchSize;
+            return UPtr<RHITopLevelAccelerationStructure>{std::move(Result)};
+        })
+        .transform_error([](const ErrorMessage& Error) { return Error.Append("Failed to allocate TLAS storage"); });
 }
 
 auto VulkanTopLevelAccelerationStructure::BakeBuildEntry(RHIRef<RHITopLevelAccelerationStructure> Self) const
@@ -248,29 +250,35 @@ auto VulkanAccelerationStructureManager::Create(const VulkanResourceContext& Con
                              .GetProperties<vk::PhysicalDeviceAccelerationStructurePropertiesKHR>()
                              .minAccelerationStructureScratchOffsetAlignment,
                          1);
-    auto ScratchRing = VulkanRingBuffer::Create(Context,
-                                                "Internal/Buffer/ASScratchRing",
-                                                vk::BufferUsageFlagBits::eStorageBuffer |
-                                                    vk::BufferUsageFlagBits::eShaderDeviceAddress,
-                                                ScratchRingCapacity,
-                                                ScratchAlignment,
-                                                VulkanRingMemoryClass::DeviceLocal);
-    if (!ScratchRing)
-        return std::unexpected(
-            ScratchRing.error().Append("VulkanAccelerationStructureManager: scratch ring creation failed"));
-    Manager.m_ScratchRing = std::move(*ScratchRing);
-    auto InstanceRing = VulkanRingBuffer::Create(Context,
-                                                 "Internal/Buffer/ASInstanceRing",
-                                                 vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR |
-                                                     vk::BufferUsageFlagBits::eShaderDeviceAddress,
-                                                 InstanceRingCapacity,
-                                                 kTlasInstanceDataAlignment);
-    if (!InstanceRing)
-        return std::unexpected(
-            InstanceRing.error().Append("VulkanAccelerationStructureManager: instance ring creation failed"));
-    Manager.m_InstanceRing        = std::move(*InstanceRing);
-    Manager.m_IsRayTracingEnabled = true;
-    return Manager;
+    const auto CreateInstanceRing = [&Context, &Manager, InstanceRingCapacity]()
+        -> std::expected<VulkanAccelerationStructureManager, ErrorMessage> {
+        return VulkanRingBuffer::Create(Context,
+                                        "Internal/Buffer/ASInstanceRing",
+                                        vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR |
+                                            vk::BufferUsageFlagBits::eShaderDeviceAddress,
+                                        InstanceRingCapacity,
+                                        kTlasInstanceDataAlignment)
+            .transform([&Manager](VulkanRingBuffer&& Ring) {
+                Manager.m_InstanceRing        = std::move(Ring);
+                Manager.m_IsRayTracingEnabled = true;
+                return std::move(Manager);
+            })
+            .transform_error([](const ErrorMessage& Error) {
+                return Error.Append("VulkanAccelerationStructureManager: instance ring creation failed");
+            });
+    };
+    return VulkanRingBuffer::Create(Context,
+                                    "Internal/Buffer/ASScratchRing",
+                                    vk::BufferUsageFlagBits::eStorageBuffer |
+                                        vk::BufferUsageFlagBits::eShaderDeviceAddress,
+                                    ScratchRingCapacity,
+                                    ScratchAlignment,
+                                    VulkanRingMemoryClass::DeviceLocal)
+        .transform([&Manager](VulkanRingBuffer&& Ring) { Manager.m_ScratchRing = std::move(Ring); })
+        .transform_error([](const ErrorMessage& Error) {
+            return Error.Append("VulkanAccelerationStructureManager: scratch ring creation failed");
+        })
+        .and_then(CreateInstanceRing);
 }
 
 auto VulkanAccelerationStructureManager::Shutdown() -> void {
@@ -280,31 +288,35 @@ auto VulkanAccelerationStructureManager::Shutdown() -> void {
     m_IsRayTracingEnabled = false;
 }
 
+/// @brief Create and publish the native payload, recording creation failure on the pending reference.
+template <typename T, typename TCreate>
+[[nodiscard]] auto CreateAccelerationResource(TCreate Create) -> std::expected<RHIRef<T>, ErrorMessage> {
+    auto Resource = RHIRef<T>::Create();
+    auto Payload  = Create();
+    if (!Payload)
+        Resource.MarkFailed(Payload.error());
+
+    const auto Publish = [&Resource](UPtr<T> Native) -> std::expected<void, ErrorMessage> {
+        return Resource.Publish(std::move(Native), RHIRefState::Ready);
+    };
+    return std::move(Payload).and_then(Publish).transform([&Resource] { return std::move(Resource); });
+}
+
 auto VulkanAccelerationStructureManager::CreateBlas(StringView                                     Name,
                                                     const RHIBottomLevelAccelerationStructureDesc& Desc)
     -> std::expected<RHIRef<RHIBottomLevelAccelerationStructure>, ErrorMessage> {
-    auto Resource = RHIRef<RHIBottomLevelAccelerationStructure>::Create();
-    auto Result   = VulkanBottomLevelAccelerationStructure::Create(*m_Context, Name, Desc);
-    if (!Result) {
-        Resource.MarkFailed(Result.error());
-        return std::unexpected(Result.error());
-    }
-    if (auto Publish = Resource.Publish(std::move(*Result), RHIRefState::Ready); !Publish)
-        return std::unexpected(Publish.error());
-    return Resource;
+    return CreateAccelerationResource<RHIBottomLevelAccelerationStructure>(
+        [&]() -> std::expected<UPtr<RHIBottomLevelAccelerationStructure>, ErrorMessage> {
+            return VulkanBottomLevelAccelerationStructure::Create(*m_Context, Name, Desc);
+        });
 }
 
 auto VulkanAccelerationStructureManager::CreateTlas(StringView Name, const RHITopLevelAccelerationStructureDesc& Desc)
     -> std::expected<RHIRef<RHITopLevelAccelerationStructure>, ErrorMessage> {
-    auto Resource = RHIRef<RHITopLevelAccelerationStructure>::Create();
-    auto Result   = VulkanTopLevelAccelerationStructure::Create(*m_Context, Name, Desc);
-    if (!Result) {
-        Resource.MarkFailed(Result.error());
-        return std::unexpected(Result.error());
-    }
-    if (auto Publish = Resource.Publish(std::move(*Result), RHIRefState::Ready); !Publish)
-        return std::unexpected(Publish.error());
-    return Resource;
+    return CreateAccelerationResource<RHITopLevelAccelerationStructure>(
+        [&]() -> std::expected<UPtr<RHITopLevelAccelerationStructure>, ErrorMessage> {
+            return VulkanTopLevelAccelerationStructure::Create(*m_Context, Name, Desc);
+        });
 }
 
 auto VulkanAccelerationStructureManager::BuildBlas(RHIRef<RHIBottomLevelAccelerationStructure> Blas)

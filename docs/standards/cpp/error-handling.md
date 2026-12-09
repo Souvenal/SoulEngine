@@ -10,7 +10,23 @@ Read this document when a function can fail, when forwarding an `ErrorMessage`, 
 - A leaf failure returns `std::unexpected(ErrorMessage(...))`. A forwarding layer adds context with `.Append()`.
 - Human-readable errors and logs stringify enums with `magic_enum::enum_name()`, not numeric casts.
 
+## Composing results
+
+- Use `and_then` when success feeds another fallible step. Give names to shared steps such as publishing a newly created resource.
+- Use `transform` to construct a return value from a successful result. When the step only transfers a successfully created object into its destination, use a void-returning `transform`.
+- Use `transform_error` to add context to an existing error. Attach step-specific context before chaining the next operation.
+- Write an explicit trailing return type for `and_then` lambdas. Let the compiler deduce the return type of `transform` and `transform_error` lambdas.
+- Give observable effects, such as recording commands or submitting work, named steps.
+- Use `or_else` for fallbacks or for cleanup scoped to a chain that then propagates the original error. Place it where its scope matches the resources acquired. Use an explicit branch when cleanup or recovery depends on distinct intermediate states.
+- Keep early returns when a chain would add lambda wrappers around straightforward branches, obscure the lifetimes of intermediate resources, or hide validation and state transitions.
+
 ## Examples
+
+```cpp
+return VulkanTextureManager::Create(*m_ResourceContext, m_StagingBelt)
+    .transform([this](VulkanTextureManager&& Manager) { m_TextureManager = std::move(Manager); })
+    .transform_error([](const ErrorMessage& Error) { return Error.Append("VulkanTextureManager creation failed"); });
+```
 
 `ErrorMessage` and `.Append()` take `String`. Use `Format()` for dynamic text.
 

@@ -38,6 +38,8 @@ export struct UIPanel {
 export class Editor {
   public:
     Editor() = default;
+
+    /// @brief Destroy the ImGui context after the renderer and platform backends are released.
     ~Editor();
 
     Editor(const Editor&)                    = delete;
@@ -64,10 +66,6 @@ export class Editor {
     /// @brief Release GPU resource refs. Must be called on the engine main
     /// thread after the render/RHI threads have joined, before RenderDevice::Destroy().
     auto ReleaseRHIResources() -> void;
-
-    /// @brief Destroy the ImGui context after the RHI renderer backend shuts down.
-    /// @brief Shut down the platform backend and destroy the owned ImGui context.
-    auto Shutdown() -> void;
 
     /// @brief Register a UI panel. Panels run in registration order inside
     /// BuildFrame(). Main-thread only; not synchronized.
@@ -104,7 +102,7 @@ export class Editor {
     // Non-owning; Launch and DrawMainMenu keep this binding in sync with the active Application and clear it
     // before the Scene is destroyed.
     const Scene*     m_Scene             = nullptr;
-    // Non-owning; EngineLoop keeps the window system alive until Editor::Shutdown().
+    // Non-owning window binding used while building ImGui frames.
     IWindowSystem*   m_BoundWindowSystem = nullptr;
     RHIRenderDevice* m_BoundRenderDevice = nullptr;
 };

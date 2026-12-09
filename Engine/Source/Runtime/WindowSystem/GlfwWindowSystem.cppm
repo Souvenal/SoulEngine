@@ -2,22 +2,21 @@ module;
 
 #include <GLFW/glfw3.h>
 #include <entt/entt.hpp>
-#include <imgui_impl_glfw.h>
 
 export module WindowSystem.Glfw;
 
-import magic_enum;
 import Core;
-import WindowSystem.Types;
+import magic_enum;
 import WindowSystem.Interface;
-
+import WindowSystem.Types;
 import std;
 
 namespace SoulEngine {
 
 export class GlfwWindowSystem final : public IWindowSystem {
   public:
-    GlfwWindowSystem() = default;
+    /// @brief Take ownership of a live window and its initialized GLFW runtime on the Game thread.
+    explicit GlfwWindowSystem(GLFWwindow& Window);
     ~GlfwWindowSystem() override;
 
     GlfwWindowSystem(const GlfwWindowSystem&)                    = delete;
@@ -25,9 +24,8 @@ export class GlfwWindowSystem final : public IWindowSystem {
     GlfwWindowSystem(GlfwWindowSystem&&)                         = delete;
     auto operator=(GlfwWindowSystem&&) -> GlfwWindowSystem&      = delete;
 
+    /// @brief Initialize GLFW and create its main window on the Game thread.
     [[nodiscard]] static auto Create() -> std::expected<UPtr<GlfwWindowSystem>, ErrorMessage>;
-
-    auto Shutdown() -> void override;
 
     [[nodiscard]] auto GetType() const -> WindowSystemType override;
 
@@ -61,9 +59,7 @@ export class GlfwWindowSystem final : public IWindowSystem {
 
     static auto OnMouseButton(GLFWwindow* Win, int Button, int Action, int /*Mods*/) -> void;
 
-    GLFWwindow*       m_Window       = nullptr;
-    bool              m_bInitialized = false;
-    String            m_Title;
+    GLFWwindow* const m_Window;
     FramebufferExtent m_Extent; ///< Current framebuffer extent (kept in sync on resize)
     std::array<std::queue<InputTransition>, magic_enum::enum_count<WindowKey>()>         m_KeySequences         = {};
     std::array<std::queue<InputTransition>, magic_enum::enum_count<WindowMouseButton>()> m_MouseButtonSequences = {};

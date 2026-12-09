@@ -320,11 +320,11 @@ auto VulkanDescriptorManager::Create(const VulkanResourceContext& Context)
     Result.m_Context           = &Context;
     Result.m_Pool              = std::move(PoolRes.value);
     Result.m_BindlessSetLayout = std::move(BindlessLayout.value);
-    auto BindlessSet = Result.AllocateDescriptorSet(*Result.m_BindlessSetLayout, "Internal/DescriptorSet/Bindless");
-    if (!BindlessSet)
-        return std::unexpected(std::move(BindlessSet.error()));
-    Result.m_BindlessSet = std::move(*BindlessSet);
-    return Result;
+    return Result.AllocateDescriptorSet(*Result.m_BindlessSetLayout, "Internal/DescriptorSet/Bindless")
+        .transform([&Result](vk::raii::DescriptorSet&& BindlessSet) {
+            Result.m_BindlessSet = std::move(BindlessSet);
+            return std::move(Result);
+        });
 }
 
 auto VulkanDescriptorManager::GetDescriptorPool() const -> vk::DescriptorPool {

@@ -153,30 +153,41 @@ UPtr<RHIRenderDevice> RHIRenderDevice::s_Instance = nullptr;
 auto RHIRenderDevice::Create(StringView Backend, IWindowSystem* WindowSys) -> std::expected<void, ErrorMessage> {
     LogInfo("Configured RHI backend: '{}'", Backend);
 
-    // Verify the backend is registered before attempting creation.
-    if (!RHIBackendFactory::Get().Contains(Backend)) {
-        String Supported;
-        auto   Names = RHIBackendFactory::Get().Keys();
-        for (std::size_t i = 0; i < Names.size(); ++i) {
-            if (i > 0)
-                Supported += ", ";
-            Supported += Names[i];
+    const auto CreateBackend = [Backend]() -> std::expected<UPtr<RHIRenderDevice>, ErrorMessage> {
+        // Verify the backend is registered before attempting creation.
+        if (!RHIBackendFactory::Get().Contains(Backend)) {
+            String Supported;
+            auto   Names = RHIBackendFactory::Get().Keys();
+            for (std::size_t i = 0; i < Names.size(); ++i) {
+                if (i > 0)
+                    Supported += ", ";
+                Supported += Names[i];
+            }
+            return std::unexpected(
+                ErrorMessage(Format("Unsupported RHI backend: '{}'. Supported backends: {}", Backend, Supported)));
         }
-        return std::unexpected(
-            ErrorMessage(Format("Unsupported RHI backend: '{}'. Supported backends: {}", Backend, Supported)));
-    }
 
-    // Create the backend via self-registering factory — no switch, no concrete backend imports needed.
-    auto Ctx = RHIBackendFactory::Get().Create(Backend);
-    if (!Ctx)
-        return std::unexpected(ErrorMessage(Format("Failed to create '{}' RHI backend", Backend)));
-    if (!WindowSys)
-        return std::unexpected(ErrorMessage("RHI backend requires a window system"));
-    if (auto R = Ctx->Initialize(WindowSys); !R) {
-        return std::unexpected(R.error().Append(Format("Failed to initialize '{}' RHI backend", Backend)));
-    }
+        // Create the backend via self-registering factory — no switch, no concrete backend imports needed.
+        auto Ctx = RHIBackendFactory::Get().Create(Backend);
+        if (!Ctx)
+            return std::unexpected(ErrorMessage(Format("Failed to create '{}' RHI backend", Backend)));
+        return Ctx;
+    };
+    const auto Initialize =
+        [Backend, WindowSys](UPtr<RHIRenderDevice> Ctx) -> std::expected<UPtr<RHIRenderDevice>, ErrorMessage> {
+        if (!WindowSys)
+            return std::unexpected(ErrorMessage("RHI backend requires a window system"));
+        return Ctx->Initialize(WindowSys)
+            .transform_error([Backend](const ErrorMessage& Error) {
+                return Error.Append(Format("Failed to initialize '{}' RHI backend", Backend));
+            })
+            .transform([&Ctx] { return std::move(Ctx); });
+    };
+    auto Context = CreateBackend().and_then(Initialize);
+    if (!Context)
+        return std::unexpected(std::move(Context.error()));
 
-    s_Instance             = std::move(Ctx);
+    s_Instance             = std::move(*Context);
     GDeferredDeletionQueue = &GDeferredDeletionQueueStorage;
     return {};
 }
@@ -188,9 +199,7 @@ auto RHIRenderDevice::Destroy() -> std::expected<void, ErrorMessage> {
     auto ShutdownResult = s_Instance->Shutdown();
     s_Instance.reset();
     GDeferredDeletionQueue = nullptr;
-    if (!ShutdownResult)
-        return std::unexpected(ShutdownResult.error());
-    return {};
+    return ShutdownResult;
 }
 
 auto RHIRenderDevice::Get() -> RHIRenderDevice& {

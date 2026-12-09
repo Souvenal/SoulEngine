@@ -55,19 +55,19 @@ RasterRenderer::~RasterRenderer() {
 }
 
 [[nodiscard]] auto RasterRenderer::OnAttach() -> std::expected<void, ErrorMessage> {
-    auto SamplerLinear = RHIRenderDevice::Get().CreateSampler("Renderer/Raster/Sampler/Linear",
-                                                              {.Profile = RHISamplerProfile::LinearRepeat});
-    if (!SamplerLinear)
-        return std::unexpected(SamplerLinear.error().Append("Raster linear sampler creation failed"));
-    m_SamplerLinear = std::move(*SamplerLinear);
-
-    auto SamplerAniso = RHIRenderDevice::Get().CreateSampler("Renderer/Raster/Sampler/Anisotropic",
-                                                             {.Profile = RHISamplerProfile::AnisotropicRepeat});
-    if (!SamplerAniso)
-        return std::unexpected(SamplerAniso.error().Append("Raster anisotropic sampler creation failed"));
-    m_SamplerAniso = std::move(*SamplerAniso);
-
-    return {};
+    auto&      Device           = RHIRenderDevice::Get();
+    const auto SetupAnisotropic = [this, &Device]() -> std::expected<void, ErrorMessage> {
+        return Device
+            .CreateSampler("Renderer/Raster/Sampler/Anisotropic", {.Profile = RHISamplerProfile::AnisotropicRepeat})
+            .transform([this](RHIRef<RHISampler>&& Sampler) { m_SamplerAniso = std::move(Sampler); })
+            .transform_error(
+                [](const ErrorMessage& Error) { return Error.Append("Raster anisotropic sampler creation failed"); });
+    };
+    return Device.CreateSampler("Renderer/Raster/Sampler/Linear", {.Profile = RHISamplerProfile::LinearRepeat})
+        .transform([this](RHIRef<RHISampler>&& Sampler) { m_SamplerLinear = std::move(Sampler); })
+        .transform_error(
+            [](const ErrorMessage& Error) { return Error.Append("Raster linear sampler creation failed"); })
+        .and_then(SetupAnisotropic);
 }
 
 auto RasterRenderer::OnDetach() -> void {

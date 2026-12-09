@@ -37,11 +37,14 @@ auto VulkanRingBuffer::Create(const VulkanResourceContext& Context,
     Ring.m_Usage       = Usage;
     Ring.m_Alignment   = Alignment;
     Ring.m_MemoryClass = MemoryClass;
-    auto Instance      = Ring.CreateInstance(Capacity);
-    if (!Instance)
-        return std::unexpected(Instance.error().Append("VulkanRingBuffer::Create: initial buffer creation failed"));
-    Ring.m_Current = std::move(*Instance);
-    return Ring;
+    return Ring.CreateInstance(Capacity)
+        .transform([&Ring](UPtr<Instance>&& InitialInstance) {
+            Ring.m_Current = std::move(InitialInstance);
+            return std::move(Ring);
+        })
+        .transform_error([](const ErrorMessage& Error) {
+            return Error.Append("VulkanRingBuffer::Create: initial buffer creation failed");
+        });
 }
 
 auto VulkanRingBuffer::Allocate(Uint64 Size) -> std::expected<RingAllocation, ErrorMessage> {

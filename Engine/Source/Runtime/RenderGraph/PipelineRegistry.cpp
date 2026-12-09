@@ -14,141 +14,102 @@ import std;
 
 namespace SoulEngine {
 
+/// @brief Create and publish a native pipeline on the RHI thread.
 template <typename PipelineT, typename PipelineDescT, typename CreateFn>
-auto PublishPipelineOnRhiThread(RHIRef<PipelineT> PipelineRef,
-                                String            Name,
-                                PipelineDescT     PipelineDesc,
-                                CreateFn&&        Create) -> void {
-    auto Created = std::forward<CreateFn>(Create)(Name, PipelineDesc);
-    if (!Created) {
-        PipelineRef.MarkFailed(Created.error());
-        return;
-    }
-    if (auto Publish = PipelineRef.Publish(std::move(*Created), RHIRefState::Ready); !Publish)
-        PipelineRef.MarkFailed(Publish.error());
+auto PublishPipelineOnRhiThread(RHIRef<PipelineT>&   PipelineRef,
+                                StringView           Name,
+                                const PipelineDescT& PipelineDesc,
+                                CreateFn             Create) -> void {
+    const auto Publish = [&PipelineRef](RHIRef<PipelineT>&& Source) -> std::expected<void, ErrorMessage> {
+        return PipelineRef.Publish(std::move(Source), RHIRefState::Ready);
+    };
+    if (auto Result = std::invoke(Create, RHIRenderDevice::Get(), Name, PipelineDesc).and_then(Publish); !Result)
+        PipelineRef.MarkFailed(std::move(Result.error()));
+}
+
+/// @brief Compile on a worker, then queue native creation and publish failures through the pending reference.
+template <typename TPipeline,
+          typename TNativeDesc,
+          typename TRequest,
+          typename TCompile,
+          typename TCreate,
+          typename TAddContext>
+[[nodiscard]] auto StartPipelineAsync(
+    String Name, TRequest Desc, StringView Kind, TCompile Compile, TCreate Create, TAddContext AddContext)
+    -> RHIRef<TPipeline> {
+    auto PipelineRef = RHIRef<TPipeline>::Create();
+
+    // The background closure owns the descriptor through shader compilation.
+
+    auto Enqueued = TaskGraph::Get().EnqueueBackground(
+        [Desc = std::move(Desc), Name = std::move(Name), PipelineRef, Kind, Compile, Create, AddContext]() mutable {
+            Desc.Shader.IncludeDirs.push_back(EnginePaths::Get().EngineShadersDirPath());
+            auto Program = std::invoke(Compile, ShaderCompiler::Get(), Desc.Shader)
+                               .transform_error([&Desc, &AddContext](const ErrorMessage& Error) {
+                                   return AddContext(Error, Desc.Shader);
+                               });
+            if (!Program) {
+                LogError("Failed to prepare {} pipeline: {}", Kind, Program.error().ToString());
+                PipelineRef.MarkFailed(std::move(Program.error()));
+                return;
+            }
+
+            auto NativeDesc = TNativeDesc{.Program = std::move(*Program), .State = std::move(Desc.State)};
+            auto Queued     = TaskGraph::Get().EnqueueTask(
+                ThreadQueue::RHI,
+                [PipelineRef, Name = std::move(Name), NativeDesc = std::move(NativeDesc), Create]() mutable {
+                    PublishPipelineOnRhiThread(PipelineRef, Name, NativeDesc, Create);
+                });
+            if (!Queued)
+                PipelineRef.MarkFailed(std::move(Queued.error()));
+        });
+    if (!Enqueued)
+        PipelineRef.MarkFailed(std::move(Enqueued.error()));
+    return PipelineRef;
 }
 
 /// Async create (moved from ResourcePipeline; logic equivalent).
 [[nodiscard]] auto StartGraphicsAsyncLocked(String Name, GraphicsPipelineRequest Desc) -> RHIRef<RHIGraphicsPipeline> {
-    auto PipelineRef = RHIRef<RHIGraphicsPipeline>::Create();
-
-    // The background closure owns the descriptor through shader compilation.
-
-    auto EnqueueResult =
-        TaskGraph::Get().EnqueueBackground([Desc = std::move(Desc), Name = std::move(Name), PipelineRef]() mutable {
-            Desc.Shader.IncludeDirs.push_back(EnginePaths::Get().EngineShadersDirPath());
-            auto Program = ShaderCompiler::Get().CompileGraphics(Desc.Shader);
-            if (!Program) {
-                auto Error = Program.error().Append(Format("Graphics pipeline shaders '{}'/'{}' + '{}'/'{}'",
-                                                           Desc.Shader.Vertex.SourcePath.string(),
-                                                           Desc.Shader.Vertex.EntryPoint,
-                                                           Desc.Shader.Fragment.SourcePath.string(),
-                                                           Desc.Shader.Fragment.EntryPoint));
-                LogError("Failed to prepare graphics pipeline: {}", Error.ToString());
-                PipelineRef.MarkFailed(std::move(Error));
-                return;
-            }
-
-            auto PipelineDesc = RHIGraphicsPipelineDesc{
-                .Program = std::move(*Program),
-                .State   = std::move(Desc.State),
-            };
-            auto EnqueueResult = TaskGraph::Get().EnqueueTask(
-                ThreadQueue::RHI,
-                [PipelineRef, Name = std::move(Name), PipelineDesc = std::move(PipelineDesc)]() mutable {
-                    PublishPipelineOnRhiThread(
-                        PipelineRef,
-                        std::move(Name),
-                        std::move(PipelineDesc),
-                        [](const String& PipelineName, const RHIGraphicsPipelineDesc& PipelineDescArg) {
-                            return RHIRenderDevice::Get().CreateGraphicsPipeline(PipelineName, PipelineDescArg);
-                        });
-                });
-            if (!EnqueueResult)
-                PipelineRef.MarkFailed(EnqueueResult.error());
+    return StartPipelineAsync<RHIGraphicsPipeline, RHIGraphicsPipelineDesc>(
+        std::move(Name),
+        std::move(Desc),
+        "graphics",
+        &ShaderCompiler::CompileGraphics,
+        &RHIRenderDevice::CreateGraphicsPipeline,
+        [](const ErrorMessage& Error, const GraphicsCompileDesc& Shader) -> ErrorMessage {
+            return Error.Append(Format("Graphics pipeline shaders '{}'/'{}' + '{}'/'{}'",
+                                       Shader.Vertex.SourcePath.string(),
+                                       Shader.Vertex.EntryPoint,
+                                       Shader.Fragment.SourcePath.string(),
+                                       Shader.Fragment.EntryPoint));
         });
-    if (!EnqueueResult)
-        PipelineRef.MarkFailed(EnqueueResult.error());
-    return PipelineRef;
 }
 
 [[nodiscard]] auto StartComputeAsyncLocked(String Name, ComputePipelineRequest Desc) -> RHIRef<RHIComputePipeline> {
-    auto PipelineRef = RHIRef<RHIComputePipeline>::Create();
-
-    auto EnqueueResult =
-        TaskGraph::Get().EnqueueBackground([Desc = std::move(Desc), Name = std::move(Name), PipelineRef]() mutable {
-            Desc.Shader.IncludeDirs.push_back(EnginePaths::Get().EngineShadersDirPath());
-            auto Program = ShaderCompiler::Get().CompileCompute(Desc.Shader);
-            if (!Program) {
-                auto Error = Program.error().Append(Format("Compute pipeline shader '{}'/'{}'",
-                                                           Desc.Shader.Compute.SourcePath.string(),
-                                                           Desc.Shader.Compute.EntryPoint));
-                LogError("Failed to prepare compute pipeline: {}", Error.ToString());
-                PipelineRef.MarkFailed(std::move(Error));
-                return;
-            }
-
-            auto PipelineDesc = RHIComputePipelineDesc{
-                .Program = std::move(*Program),
-                .State   = std::move(Desc.State),
-            };
-            auto EnqueueResult = TaskGraph::Get().EnqueueTask(
-                ThreadQueue::RHI,
-                [PipelineRef, Name = std::move(Name), PipelineDesc = std::move(PipelineDesc)]() mutable {
-                    PublishPipelineOnRhiThread(
-                        PipelineRef,
-                        std::move(Name),
-                        std::move(PipelineDesc),
-                        [](const String& PipelineName, const RHIComputePipelineDesc& PipelineDescArg) {
-                            return RHIRenderDevice::Get().CreateComputePipeline(PipelineName, PipelineDescArg);
-                        });
-                });
-            if (!EnqueueResult)
-                PipelineRef.MarkFailed(EnqueueResult.error());
+    return StartPipelineAsync<RHIComputePipeline, RHIComputePipelineDesc>(
+        std::move(Name),
+        std::move(Desc),
+        "compute",
+        &ShaderCompiler::CompileCompute,
+        &RHIRenderDevice::CreateComputePipeline,
+        [](const ErrorMessage& Error, const ComputeCompileDesc& Shader) -> ErrorMessage {
+            return Error.Append(Format(
+                "Compute pipeline shader '{}'/'{}'", Shader.Compute.SourcePath.string(), Shader.Compute.EntryPoint));
         });
-    if (!EnqueueResult)
-        PipelineRef.MarkFailed(EnqueueResult.error());
-    return PipelineRef;
 }
 
 /// Async create (logic moved from the retired Resource:Pipeline workflow).
 [[nodiscard]] auto StartRayTracingAsyncLocked(String Name, RayTracingPipelineRequest Desc)
     -> RHIRef<RHIRayTracingPipeline> {
-    auto PipelineRef = RHIRef<RHIRayTracingPipeline>::Create();
-
-    auto EnqueueResult =
-        TaskGraph::Get().EnqueueBackground([Desc = std::move(Desc), Name = std::move(Name), PipelineRef]() mutable {
-            Desc.Shader.IncludeDirs.push_back(EnginePaths::Get().EngineShadersDirPath());
-            auto Program = ShaderCompiler::Get().CompileRayTracing(Desc.Shader);
-            if (!Program) {
-                auto Error = Program.error().Append(
-                    Format("Ray-tracing pipeline shader '{}'", Desc.Shader.RayGeneration.SourcePath.string()));
-                LogError("Failed to prepare ray-tracing pipeline: {}", Error.ToString());
-                PipelineRef.MarkFailed(std::move(Error));
-                return;
-            }
-
-            auto PipelineDesc = RHIRayTracingPipelineDesc{
-                .Program = std::move(*Program),
-                .State   = std::move(Desc.State),
-            };
-            auto EnqueueResult = TaskGraph::Get().EnqueueTask(
-                ThreadQueue::RHI,
-                [PipelineRef, Name = std::move(Name), PipelineDesc = std::move(PipelineDesc)]() mutable {
-                    PublishPipelineOnRhiThread(
-                        PipelineRef,
-                        std::move(Name),
-                        std::move(PipelineDesc),
-                        [](const String& PipelineName, const RHIRayTracingPipelineDesc& PipelineDescArg) {
-                            return RHIRenderDevice::Get().CreateRayTracingPipeline(PipelineName, PipelineDescArg);
-                        });
-                });
-            if (!EnqueueResult)
-                PipelineRef.MarkFailed(EnqueueResult.error());
+    return StartPipelineAsync<RHIRayTracingPipeline, RHIRayTracingPipelineDesc>(
+        std::move(Name),
+        std::move(Desc),
+        "ray-tracing",
+        &ShaderCompiler::CompileRayTracing,
+        &RHIRenderDevice::CreateRayTracingPipeline,
+        [](const ErrorMessage& Error, const RayTracingCompileDesc& Shader) -> ErrorMessage {
+            return Error.Append(Format("Ray-tracing pipeline shader '{}'", Shader.RayGeneration.SourcePath.string()));
         });
-    if (!EnqueueResult)
-        PipelineRef.MarkFailed(EnqueueResult.error());
-    return PipelineRef;
 }
 
 auto PipelineRegistry::Init() -> void {

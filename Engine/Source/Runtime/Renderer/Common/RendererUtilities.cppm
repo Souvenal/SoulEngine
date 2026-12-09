@@ -9,7 +9,6 @@ import Core;
 import Material;
 import RHI;
 import Scene;
-import magic_enum;
 
 import std;
 
@@ -84,140 +83,16 @@ export class GeometryUploader {
     /// one step) follows once the buffers are Ready and NeedBLAS is set. Each stage checks its own flag, so a
     /// fully-requested record is a silent no-op; failures leave the stage's flag unset for the next call to
     /// retry.
-    auto Upload(GeometryRecord& Record, bool NeedBLAS) -> std::expected<void, ErrorMessage> {
-        if (!Record.BufferUploadRequested)
-            if (auto R = UploadBuffers(Record); !R)
-                return R;
-
-        if (NeedBLAS && !Record.BlasRequested && Record.IsReadyOnGpu(false))
-            if (auto R = UploadBlas(Record); !R)
-                return R;
-
-        return {};
-    }
+    auto Upload(GeometryRecord& Record, bool NeedBLAS) -> std::expected<void, ErrorMessage>;
 
   private:
     /// Queue vertex/index buffer creation. Failures leave the flag unset so a later frame retries.
-    [[nodiscard]] static auto UploadBuffers(GeometryRecord& Record) -> std::expected<void, ErrorMessage> {
-        if (Record.Positions.empty() || Record.Indices.empty())
-            return std::unexpected(
-                ErrorMessage(Format("GeometryUploader: '{}' has no CPU geometry to upload", Record.Name)));
-
-        auto&      Device = RHIRenderDevice::Get();
-        const auto Base   = Format("Geometry/{}", Record.Name.empty() ? String{"Unnamed"} : Record.Name);
-
-        const auto CreateAttributeBuffer =
-            [&Device, &Base](StringView                 AttributeName,
-                             std::span<const std::byte> Data) -> std::expected<RHIRef<RHIBuffer>, ErrorMessage> {
-            auto Result = Device.CreateBuffer(Format("{}/{}", Base, AttributeName),
-                                              RHIBufferDesc{
-                                                  .SizeBytes   = static_cast<Uint64>(Data.size_bytes()),
-                                                  .Usage       = RHIBufferUsage::Vertex | RHIBufferUsage::Storage,
-                                                  .MemoryUsage = RHIMemoryUsage::GpuOnly,
-                                                  .Lifetime    = RHILifetime::Persistent,
-                                              });
-            if (!Result)
-                return std::unexpected(
-                    Result.error().Append(Format("GeometryUploader: {} buffer creation failed", AttributeName)));
-            if (auto R = Device.UploadBuffer(*Result, Data); !R)
-                return std::unexpected(
-                    R.error().Append(Format("GeometryUploader: {} buffer upload failed", AttributeName)));
-            return std::move(*Result);
-        };
-
-        auto Position = CreateAttributeBuffer("Position", std::as_bytes(std::span{Record.Positions}));
-        if (!Position)
-            return std::unexpected(std::move(Position.error()));
-        auto Normal = CreateAttributeBuffer("Normal", std::as_bytes(std::span{Record.Normals}));
-        if (!Normal)
-            return std::unexpected(std::move(Normal.error()));
-
-        RHIRef<RHIBuffer> Tangent = nullptr;
-        if (Record.HasTangents && !Record.Tangents.empty()) {
-            auto Result = CreateAttributeBuffer("Tangent", std::as_bytes(std::span{Record.Tangents}));
-            if (!Result)
-                return std::unexpected(std::move(Result.error()));
-            Tangent = std::move(*Result);
-        }
-
-        RHIRef<RHIBuffer> TexCoord = nullptr;
-        if (Record.HasUV0 && !Record.UVs.empty()) {
-            auto Result = CreateAttributeBuffer("TexCoord", std::as_bytes(std::span{Record.UVs}));
-            if (!Result)
-                return std::unexpected(std::move(Result.error()));
-            TexCoord = std::move(*Result);
-        }
-
-        auto Index = Device.CreateBuffer(Format("{}/Index", Base),
-                                         RHIBufferDesc{
-                                             .SizeBytes   = static_cast<Uint64>(Record.Indices.size() * sizeof(Uint32)),
-                                             .Usage       = RHIBufferUsage::Index | RHIBufferUsage::Storage,
-                                             .MemoryUsage = RHIMemoryUsage::GpuOnly,
-                                             .Lifetime    = RHILifetime::Persistent,
-                                         });
-        if (!Index)
-            return std::unexpected(Index.error().Append("GeometryUploader: index buffer creation failed"));
-        if (auto R = Device.UploadBuffer(*Index, std::as_bytes(std::span{Record.Indices})); !R)
-            return std::unexpected(R.error().Append("GeometryUploader: index buffer upload failed"));
-
-        Record.PositionBuffer        = std::move(*Position);
-        Record.NormalBuffer          = std::move(*Normal);
-        Record.TangentBuffer         = std::move(Tangent);
-        Record.TexCoordBuffer        = std::move(TexCoord);
-        Record.IndexBuffer           = std::move(*Index);
-        Record.VertexCount           = Record.Positions.size();
-        Record.PositionStride        = sizeof(Record.Positions[0]);
-        Record.IndexCount            = Record.Indices.size();
-        Record.BufferUploadRequested = true;
-
-        // UploadBuffer snapshots the bytes at the call site, so the CPU streams are no longer needed.
-        // UploadBlas reads IndexCount, not Indices. Move-assigning {} releases the backing storage.
-        Record.Positions = {};
-        Record.Normals   = {};
-        Record.Tangents  = {};
-        Record.UVs       = {};
-        Record.Indices   = {};
-        return {};
-    }
+    [[nodiscard]] static auto UploadBuffers(GeometryRecord& Record) -> std::expected<void, ErrorMessage>;
 
     /// @brief Create and materialize the geometry-owned static BLAS and enqueue its build through BuildBlas.
     ///
     /// Caller guarantees the buffers are Ready. Failures leave the flag unset so a later frame retries.
-    [[nodiscard]] static auto UploadBlas(GeometryRecord& Record) -> std::expected<void, ErrorMessage> {
-        // Ray-tracing gate: a BLAS needs at least one complete triangle. A geometry failing it is excluded
-        // exactly once — BlasRequested stays set while Record.Blas stays null — so it never joins the pending
-        // build batch and stays invisible to ray tracing; raster rendering is unaffected. Downstream the
-        // Vulkan batch trusts this gate by comment instead of re-validating or asserting. Note: reads
-        // IndexCount, not Indices — the CPU streams are released once the buffer stage succeeds.
-        if (Record.IndexCount == 0 || Record.IndexCount % 3 != 0) {
-            LogWarning("GeometryUploader: '{}' has no complete triangles; excluded from ray tracing BLAS builds",
-                       Record.Name.empty() ? String{"Unnamed"} : Record.Name);
-            Record.BlasRequested = true;
-            return {};
-        }
-        const RHIBottomLevelAccelerationStructureDesc BlasDesc{
-            .VertexBufferRef = Record.PositionBuffer,
-            .IndexBufferRef  = Record.IndexBuffer,
-            .VertexCount     = Record.VertexCount,
-            .VertexStride    = Record.PositionStride,
-            .IndexCount      = Record.IndexCount,
-        };
-        auto Blas = RHIRenderDevice::Get().CreateBottomLevelAccelerationStructure(
-            Format("BLAS/Geometry/{}", Record.Name.empty() ? String{"Unnamed"} : Record.Name), BlasDesc);
-        if (!Blas)
-            return std::unexpected(
-                Blas.error().Append(Format("GeometryUploader: BLAS allocation failed for '{}'", Record.Name)));
-
-        // Frame-affined build task: the BLAS batch records at frame start, after the upload batch that lands
-        // this geometry's buffers.
-        if (auto R = RHIRenderDevice::Get().BuildBlas(*Blas); !R)
-            return std::unexpected(
-                R.error().Append(Format("GeometryUploader: BLAS build enqueue failed for '{}'", Record.Name)));
-
-        Record.Blas          = std::move(*Blas);
-        Record.BlasRequested = true;
-        return {};
-    }
+    [[nodiscard]] static auto UploadBlas(GeometryRecord& Record) -> std::expected<void, ErrorMessage>;
 };
 
 /// @brief Per-frame renderer-neutral GPU table bundle built from the

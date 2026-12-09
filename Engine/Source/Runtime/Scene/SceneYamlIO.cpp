@@ -126,41 +126,43 @@ auto LoadComponents(Scene& Scene, entt::entity Entity, const YamlNode& Node, Sce
     return {};
 }
 
-[[nodiscard]] auto Scene::LoadFromFile(const Path& FilePath)
+/// @brief Validate the scene document and populate an owned scene.
+[[nodiscard]] auto DecodeScene(const YamlDocument& Document, const Path& FilePath)
     -> std::expected<std::pair<UPtr<Scene>, SceneLoadReport>, ErrorMessage> {
-    auto Document = YamlDocument::Create(FilePath);
-    if (!Document)
-        return std::unexpected(Document.error());
-
-    // Structural errors carry the file name on top of the node location.
-    const auto Fail = [&FilePath](const YamlNode& Node, StringView Message) -> std::unexpected<ErrorMessage> {
-        return std::unexpected(MakeStructuralError(Node, Message)
-                                   .error()
-                                   .Append(Format("Failed to load Scene document '{}'", FilePath.string())));
-    };
-
-    const auto& Root = Document->Root();
+    const auto& Root = Document.Root();
     if (!Root.IsMap())
-        return Fail(Root, "document root must be a mapping");
+        return MakeStructuralError(Root, "document root must be a mapping");
 
     for (const auto& [Key, ValuePtr] : Root.Items()) {
         if (Key != "entities")
-            return Fail(*ValuePtr, "is not a recognized Scene File field");
+            return MakeStructuralError(*ValuePtr, "is not a recognized Scene File field");
     }
 
     const auto Entities = Root["entities"];
     if (!Entities || !Entities->get().IsSequence())
-        return Fail(Entities ? Entities->get() : Root, "must be a sequence");
+        return MakeStructuralError(Entities ? Entities->get() : Root, "must be a sequence");
 
     auto Temporary = std::make_unique<Scene>();
     Temporary->SetAssetRoot((FilePath.parent_path() / "Assets").lexically_normal());
     SceneLoadReport Report = {};
     for (const YamlNode& Entity : Entities->get().Values()) {
         if (auto Result = LoadEntity(*Temporary, Entity, entt::null, Report); !Result)
-            return std::unexpected(
-                Result.error().Append(Format("Failed to load Scene document '{}'", FilePath.string())));
+            return std::unexpected(std::move(Result.error()));
     }
     return std::pair{std::move(Temporary), std::move(Report)};
+}
+
+[[nodiscard]] auto Scene::LoadFromFile(const Path& FilePath)
+    -> std::expected<std::pair<UPtr<Scene>, SceneLoadReport>, ErrorMessage> {
+    // Structural errors carry the file name on top of the node location.
+    const auto Decode =
+        [&FilePath](
+            const YamlDocument& Document) -> std::expected<std::pair<UPtr<Scene>, SceneLoadReport>, ErrorMessage> {
+        return DecodeScene(Document, FilePath).transform_error([&FilePath](const ErrorMessage& Error) {
+            return Error.Append(Format("Failed to load Scene document '{}'", FilePath.string()));
+        });
+    };
+    return YamlDocument::Create(FilePath).and_then(Decode);
 }
 
 } // namespace SoulEngine

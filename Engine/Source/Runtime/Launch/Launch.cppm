@@ -46,19 +46,22 @@ export struct FrameSlot {
 
 constexpr Uint32 kSlotCount = 3;
 
+/// @brief Own the process-wide engine runtime from startup through destruction on the Game thread.
 export class EngineLoop {
   public:
+    /// @brief On the Game thread, stop the engine threads and release services acquired during startup.
+    ~EngineLoop();
+
     /// @brief Process command-line arguments and load engine configuration.
     /// @details Currently only loads the engine configuration file; no
     /// command-line argument handling is implemented yet.
     [[nodiscard]] auto PreInit(std::span<char*> CmdLineArgs) -> std::expected<void, ErrorMessage>;
 
+    /// @brief Attempt runtime startup once on the Game thread; acquired services live until destruction.
     [[nodiscard]] auto Init() -> std::expected<void, ErrorMessage>;
 
     /// @brief Spawn worker threads and run the main-thread game loop.
     auto Run() -> void;
-
-    auto Shutdown() -> void;
 
   private:
     /// @brief Broadcast fatal error to all loops and trigger teardown.
@@ -73,6 +76,7 @@ export class EngineLoop {
     // State
 
     Editor                                m_Editor;
+    // The window's platform backend uses the Editor's ImGui context during reverse-order destruction.
     UPtr<IWindowSystem>                   m_WindowSystem;
     std::chrono::steady_clock::time_point m_LastTickTime;
 
