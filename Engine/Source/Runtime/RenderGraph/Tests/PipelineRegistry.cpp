@@ -155,26 +155,6 @@ TEST_F(PipelineRegistryTest, EnqueueFailureWithStoppedTaskGraphMapsToFailed) {
     EXPECT_TRUE(Pipeline.GetError().has_value());
 }
 
-TEST_F(PipelineRegistryTest, ShaderCompileFailurePreservesContextWithoutNativeCreation) {
-    auto& Tasks = TaskGraph::Get();
-    Tasks.Init(1);
-    const auto  Ref      = PipelineRegistry::Get().GetOrRequestPipeline(ComputePipelineRequest{}, "InvalidCompute");
-    const auto& Pipeline = std::get<RHIRef<RHIComputePipeline>>(Ref);
-
-    // One worker drains the compile request before the marker in the same queue.
-    const auto Marker    = std::make_shared<std::promise<void>>();
-    auto       Completed = Marker->get_future();
-    ASSERT_TRUE(Tasks.EnqueueBackground([Marker]() -> void { Marker->set_value(); }));
-    ASSERT_EQ(Completed.wait_for(std::chrono::seconds{5}), std::future_status::ready);
-
-    EXPECT_EQ(Pipeline.GetState(), RHIRefState::Failed);
-    const auto Error = Pipeline.GetError();
-    ASSERT_TRUE(Error);
-    const auto Message = Error->ToString();
-    EXPECT_TRUE(Message.starts_with("Compute pipeline shader"));
-    EXPECT_TRUE(Message.contains("Compute shader compile requires a non-empty entry point"));
-}
-
 TEST_F(PipelineRegistryTest, PassParameterSelectsThePipelineRequest) {
     auto&      Registry = PipelineRegistry::Get();
     const auto Failed   = Registry.GetOrRequestPipeline(GraphicsPipelineRequest{}, "PreviouslyRequested");

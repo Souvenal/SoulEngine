@@ -11,8 +11,10 @@
 #include <magic_enum/magic_enum_flags.hpp>
 
 import RenderGraph;
+import RenderGraph.PipelineRegistry;
 import RenderGraph.SyncPlan;
 import RHI;
+import TaskGraph;
 import WindowSystem;
 import std;
 import Core;
@@ -27,6 +29,8 @@ using namespace SoulEngine;
 
 class MockRenderDevice final : public RHIRenderDevice {
   public:
+    Uint32 CreatedComputePipelines = 0;
+
     Uint32                 CreatedTargets         = 0;
     Uint32                 CreatedStorageBuffers  = 0;
     Uint32                 CreatedConstantBuffers = 0;
@@ -59,6 +63,11 @@ class MockRenderDevice final : public RHIRenderDevice {
         -> std::expected<void, ErrorMessage> override {
         LastUpload.assign(Data.begin(), Data.end());
         return {};
+    }
+    [[nodiscard]] auto CreateComputePipeline(StringView Name, const RHIComputePipelineDesc& Desc)
+        -> std::expected<RHIRef<RHIComputePipeline>, ErrorMessage> override {
+        ++CreatedComputePipelines;
+        return RHIRenderDevice::CreateComputePipeline(Name, Desc);
     }
 };
 
@@ -329,6 +338,36 @@ auto ResetMockCounters() -> void {
     return Graph.CreateBuffer(
         Name,
         RHIBufferDesc{.SizeBytes = SizeBytes, .Usage = RHIBufferUsage::Storage, .Lifetime = RHILifetime::Transient});
+}
+
+TEST(RenderGraphPipelineRegistry, ShaderCompileFailurePreservesContextWithoutNativeCreation) {
+    auto& Tasks    = TaskGraph::Get();
+    auto& Registry = PipelineRegistry::Get();
+    Registry.Init();
+    Tasks.Init(1);
+
+    const auto  Before   = DeviceInjector::Get().CreatedComputePipelines;
+    const auto  Ref      = Registry.GetOrRequestPipeline(ComputePipelineRequest{}, "InvalidCompute");
+    const auto& Pipeline = std::get<RHIRef<RHIComputePipeline>>(Ref);
+
+    // One worker drains the compile request before the marker in the same queue.
+    const auto Marker          = std::make_shared<std::promise<void>>();
+    auto       Completed       = Marker->get_future();
+    const auto Enqueued        = Tasks.EnqueueBackground([Marker]() -> void { Marker->set_value(); });
+    const bool CompileFinished = Enqueued && Completed.wait_for(std::chrono::seconds{5}) == std::future_status::ready;
+    if (CompileFinished)
+        Tasks.DrainTasks(ThreadQueue::RHI);
+    Tasks.Shutdown();
+    Registry.Clear();
+
+    ASSERT_TRUE(CompileFinished);
+    EXPECT_EQ(DeviceInjector::Get().CreatedComputePipelines, Before);
+    EXPECT_EQ(Pipeline.GetState(), RHIRefState::Failed);
+    const auto Error = Pipeline.GetError();
+    ASSERT_TRUE(Error);
+    const auto Message = Error->ToString();
+    EXPECT_TRUE(Message.starts_with("Compute pipeline shader"));
+    EXPECT_TRUE(Message.contains("Compute shader compile requires a non-empty entry point"));
 }
 
 // Ordering

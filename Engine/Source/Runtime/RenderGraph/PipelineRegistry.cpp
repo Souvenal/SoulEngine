@@ -14,17 +14,17 @@ import std;
 
 namespace SoulEngine {
 
+/// @brief Create and publish a native pipeline on the RHI thread.
 template <typename PipelineT, typename PipelineDescT, typename CreateFn>
-auto PublishPipelineOnRhiThread(RHIRef<PipelineT> PipelineRef,
-                                String            Name,
-                                PipelineDescT     PipelineDesc,
-                                CreateFn&&        Create) -> void {
-    auto       Created = std::forward<CreateFn>(Create)(Name, PipelineDesc);
+auto PublishPipelineOnRhiThread(RHIRef<PipelineT>&   PipelineRef,
+                                StringView           Name,
+                                const PipelineDescT& PipelineDesc,
+                                CreateFn             Create) -> void {
     const auto Publish = [&PipelineRef](RHIRef<PipelineT>&& Source) -> std::expected<void, ErrorMessage> {
         return PipelineRef.Publish(std::move(Source), RHIRefState::Ready);
     };
-    if (auto Result = std::move(Created).and_then(Publish); !Result)
-        PipelineRef.MarkFailed(Result.error());
+    if (auto Result = std::invoke(Create, RHIRenderDevice::Get(), Name, PipelineDesc).and_then(Publish); !Result)
+        PipelineRef.MarkFailed(std::move(Result.error()));
 }
 
 /// @brief Compile on a worker, then queue native creation and publish failures through the pending reference.
@@ -44,33 +44,24 @@ template <typename TPipeline,
     auto Enqueued = TaskGraph::Get().EnqueueBackground(
         [Desc = std::move(Desc), Name = std::move(Name), PipelineRef, Kind, Compile, Create, AddContext]() mutable {
             Desc.Shader.IncludeDirs.push_back(EnginePaths::Get().EngineShadersDirPath());
-            const auto QueueNative = [&](auto&& Program) -> std::expected<void, ErrorMessage> {
-                auto NativeDesc = TNativeDesc{
-                    .Program = std::move(Program),
-                    .State   = std::move(Desc.State),
-                };
-                return TaskGraph::Get().EnqueueTask(
-                    ThreadQueue::RHI,
-                    [PipelineRef, Name = std::move(Name), NativeDesc = std::move(NativeDesc), Create]() mutable {
-                        PublishPipelineOnRhiThread(
-                            PipelineRef,
-                            std::move(Name),
-                            std::move(NativeDesc),
-                            [Create](const String&      PipelineName,
-                                     const TNativeDesc& DescArg) -> std::expected<RHIRef<TPipeline>, ErrorMessage> {
-                                return std::invoke(Create, RHIRenderDevice::Get(), PipelineName, DescArg);
-                            });
-                    });
-            };
-            auto Program =
-                std::invoke(Compile, ShaderCompiler::Get(), Desc.Shader)
-                    .transform_error([&](const ErrorMessage& Error) { return AddContext(Error, Desc.Shader); });
-            const bool Compiled = Program.has_value();
-            if (auto Queued = std::move(Program).and_then(QueueNative); !Queued) {
-                if (!Compiled)
-                    LogError("Failed to prepare {} pipeline: {}", Kind, Queued.error().ToString());
-                PipelineRef.MarkFailed(std::move(Queued.error()));
+            auto Program = std::invoke(Compile, ShaderCompiler::Get(), Desc.Shader)
+                               .transform_error([&Desc, &AddContext](const ErrorMessage& Error) {
+                                   return AddContext(Error, Desc.Shader);
+                               });
+            if (!Program) {
+                LogError("Failed to prepare {} pipeline: {}", Kind, Program.error().ToString());
+                PipelineRef.MarkFailed(std::move(Program.error()));
+                return;
             }
+
+            auto NativeDesc = TNativeDesc{.Program = std::move(*Program), .State = std::move(Desc.State)};
+            auto Queued     = TaskGraph::Get().EnqueueTask(
+                ThreadQueue::RHI,
+                [PipelineRef, Name = std::move(Name), NativeDesc = std::move(NativeDesc), Create]() mutable {
+                    PublishPipelineOnRhiThread(PipelineRef, Name, NativeDesc, Create);
+                });
+            if (!Queued)
+                PipelineRef.MarkFailed(std::move(Queued.error()));
         });
     if (!Enqueued)
         PipelineRef.MarkFailed(std::move(Enqueued.error()));
