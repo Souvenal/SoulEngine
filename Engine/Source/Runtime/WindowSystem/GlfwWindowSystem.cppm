@@ -65,11 +65,8 @@ class GlfwWindowSystem final : public IWindowSystem {
     CursorMode m_CursorMode = CursorMode::Normal;
 };
 
-/// @brief Create the platform default window system (currently GLFW).
-///
-/// The facade owns implementation selection so Launch and tests never name a concrete backend; future
-/// Cocoa/WinUI implementations slot in here.
-export [[nodiscard]] auto CreateWindowSystem() -> std::expected<UPtr<IWindowSystem>, ErrorMessage>;
+/// @brief Create the GLFW window system on the Game thread.
+export [[nodiscard]] auto CreateGlfwWindowSystem() -> std::expected<UPtr<IWindowSystem>, ErrorMessage>;
 
 /// @brief Borrow the native window from a window system whose type is Glfw.
 export [[nodiscard]] auto GetGlfwNativeHandle(const IWindowSystem& WindowSystem) -> GLFWwindow*;

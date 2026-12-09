@@ -155,7 +155,7 @@ GlfwWindowSystem::~GlfwWindowSystem() {
     return m_Window;
 }
 
-[[nodiscard]] auto CreateWindowSystem() -> std::expected<UPtr<IWindowSystem>, ErrorMessage> {
+[[nodiscard]] auto CreateGlfwWindowSystem() -> std::expected<UPtr<IWindowSystem>, ErrorMessage> {
     return GlfwWindowSystem::Create();
 }
 
