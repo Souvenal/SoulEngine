@@ -86,10 +86,12 @@ namespace SoulEngine {
 [[nodiscard]] auto ShaderCompiler::GetOrCreateBackend(BackendSlot& Slot, ShaderBackend Kind)
     -> std::expected<std::reference_wrapper<IShaderBackend>, ErrorMessage> {
     if (!Slot.Instance) {
-        auto Created = CreateBackend(Kind);
-        if (!Created)
-            return std::unexpected(std::move(Created.error()));
-        Slot.Instance = std::move(*Created);
+        // The factory registry is populated by AutoRegistrar instances in each backend's translation unit.
+        const auto Name     = magic_enum::enum_name(Kind);
+        auto       Instance = ShaderBackendFactory::Get().Create(Name);
+        if (!Instance)
+            return std::unexpected(ErrorMessage(Format("Internal error: no backend registered for '{}'", Name)));
+        Slot.Instance = std::move(Instance);
     }
     return std::ref(*Slot.Instance);
 }
@@ -109,15 +111,6 @@ auto ShaderCompiler::ValidateEntryBackendConsistency(const ShaderEntry& Entry) -
                    Entry.SourcePath.extension().string(),
                    ExpectedExt,
                    magic_enum::enum_name(Entry.Backend));
-}
-
-[[nodiscard]] auto ShaderCompiler::CreateBackend(ShaderBackend Kind)
-    -> std::expected<UPtr<IShaderBackend>, ErrorMessage> {
-    auto Name = magic_enum::enum_name(Kind);
-    auto Inst = ShaderBackendFactory::Get().Create(Name);
-    if (!Inst)
-        return std::unexpected(ErrorMessage(Format("Internal error: no backend registered for '{}'", Name)));
-    return Inst;
 }
 
 } // namespace SoulEngine
