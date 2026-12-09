@@ -83,17 +83,8 @@ add_requireconfs("**.zlib", {override = true, system = false})
 --
 -- TODO(Souvenal): produce a minimal reproduction case and file an issue
 -- against xmake-io/xmake.
-if is_plat("windows") then
-    -- MSVC STL omits std::any when Clang disables RTTI, so guard the optional printer in GoogleTest 1.18.0.
-    package("soul-gtest")
-        set_base("gtest")
-        add_patches("1.18.0", path.join(os.scriptdir(), "Patches", "gtest-1.18-guard-any-printer.patch"),
-            "0eb27ae94edd373c090ed0525347d1f0b4b862193e9b1db9006018546e008126")
-    package_end()
-    add_requires("soul-gtest[main]", {alias = "gtest", system = false})
-else
-    add_requires("gtest[main]", {system = false})
-end
+-- GoogleTest 1.17 guards the std::any printer for MSVC STL builds with RTTI disabled.
+add_requires("gtest[main] 1.17.0", {system = false})
 
 add_requires("magic_enum[modules]")
 
