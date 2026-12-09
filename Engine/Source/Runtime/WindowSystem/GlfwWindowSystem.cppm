@@ -66,7 +66,4 @@ export class GlfwWindowSystem final : public IWindowSystem {
     CursorMode m_CursorMode = CursorMode::Normal;
 };
 
-/// @brief Borrow the native window from a window system whose type is Glfw.
-export [[nodiscard]] auto GetGlfwNativeHandle(const IWindowSystem& WindowSystem) -> GLFWwindow*;
-
 } // namespace SoulEngine

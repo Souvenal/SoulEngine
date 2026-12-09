@@ -321,8 +321,8 @@ auto VulkanRenderDevice::Shutdown() -> std::expected<void, ErrorMessage> {
 auto VulkanRenderDevice::InitializeImGui(IWindowSystem* WindowSys) -> std::expected<void, ErrorMessage> {
     switch (WindowSys->GetType()) {
     case WindowSystemType::Glfw: {
-        auto* Window = GetGlfwNativeHandle(*WindowSys);
-        if (!ImGui_ImplGlfw_InitForVulkan(Window, true))
+        const auto& GlfwWindow = static_cast<const GlfwWindowSystem&>(*WindowSys);
+        if (!ImGui_ImplGlfw_InitForVulkan(GlfwWindow.GetNativeHandle(), true))
             return std::unexpected(ErrorMessage("ImGui GLFW platform backend initialization failed"));
         break;
     }

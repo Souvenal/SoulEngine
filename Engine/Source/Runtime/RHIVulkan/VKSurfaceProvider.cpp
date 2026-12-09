@@ -15,8 +15,25 @@ import Core;
 
 namespace SoulEngine {
 
-GlfwVulkanSurfaceProvider::GlfwVulkanSurfaceProvider(IWindowSystem* WindowSys)
-    : m_WindowSystem(WindowSys), m_Window(GetGlfwNativeHandle(*WindowSys)) {}
+/// @brief Creates Vulkan surfaces for a GLFW window.
+class GlfwVulkanSurfaceProvider final : public IVulkanSurfaceProvider {
+  public:
+    /// @brief Borrow the GLFW window system for the lifetime of the surface provider.
+    explicit GlfwVulkanSurfaceProvider(const GlfwWindowSystem& WindowSys);
+
+    [[nodiscard]] auto GetRequiredInstanceExtensions() const
+        -> std::expected<std::vector<const char*>, ErrorMessage> override;
+
+    [[nodiscard]] auto CreateSurface(vk::raii::Instance& Instance)
+        -> std::expected<vk::raii::SurfaceKHR, ErrorMessage> override;
+
+    [[nodiscard]] auto GetFramebufferExtent() const -> FramebufferExtent override;
+
+  private:
+    const GlfwWindowSystem& m_WindowSystem;
+};
+
+GlfwVulkanSurfaceProvider::GlfwVulkanSurfaceProvider(const GlfwWindowSystem& WindowSys) : m_WindowSystem(WindowSys) {}
 
 auto GlfwVulkanSurfaceProvider::GetRequiredInstanceExtensions() const
     -> std::expected<std::vector<const char*>, ErrorMessage> {
@@ -34,7 +51,8 @@ auto GlfwVulkanSurfaceProvider::GetRequiredInstanceExtensions() const
 auto GlfwVulkanSurfaceProvider::CreateSurface(vk::raii::Instance& Instance)
     -> std::expected<vk::raii::SurfaceKHR, ErrorMessage> {
     VkSurfaceKHR RawSurface = VK_NULL_HANDLE;
-    VkResult     Result = glfwCreateWindowSurface(static_cast<VkInstance>(*Instance), m_Window, nullptr, &RawSurface);
+    VkResult     Result     = glfwCreateWindowSurface(
+        static_cast<VkInstance>(*Instance), m_WindowSystem.GetNativeHandle(), nullptr, &RawSurface);
     if (Result != VK_SUCCESS) {
         const char* Desc = nullptr;
         glfwGetError(&Desc);
@@ -46,7 +64,7 @@ auto GlfwVulkanSurfaceProvider::CreateSurface(vk::raii::Instance& Instance)
 }
 
 auto GlfwVulkanSurfaceProvider::GetFramebufferExtent() const -> FramebufferExtent {
-    return m_WindowSystem->GetFramebufferExtent();
+    return m_WindowSystem.GetFramebufferExtent();
 }
 
 auto CreateVulkanSurfaceProvider(IWindowSystem* WindowSys)
@@ -55,8 +73,10 @@ auto CreateVulkanSurfaceProvider(IWindowSystem* WindowSys)
         return std::unexpected(ErrorMessage("Window system is invalid — off-screen rendering is not supported"));
 
     switch (WindowSys->GetType()) {
-    case WindowSystemType::Glfw:
-        return std::make_unique<GlfwVulkanSurfaceProvider>(WindowSys);
+    case WindowSystemType::Glfw: {
+        const auto& GlfwWindow = static_cast<const GlfwWindowSystem&>(*WindowSys);
+        return std::make_unique<GlfwVulkanSurfaceProvider>(GlfwWindow);
+    }
     case WindowSystemType::Unknown:
         return std::unexpected(ErrorMessage("Window system type is unknown"));
     default:

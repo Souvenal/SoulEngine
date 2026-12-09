@@ -1,11 +1,5 @@
-module;
-
-#define GLFW_INCLUDE_VULKAN
-#include <GLFW/glfw3.h>
-
 export module RHIVulkan.SurfaceProvider;
 
-import magic_enum;
 import WindowSystem;
 import RHI;
 import vulkan;
@@ -35,23 +29,6 @@ export class IVulkanSurfaceProvider {
 
     /// @brief Return the current drawable framebuffer extent in physical pixels.
     [[nodiscard]] virtual auto GetFramebufferExtent() const -> FramebufferExtent = 0;
-};
-
-export class GlfwVulkanSurfaceProvider final : public IVulkanSurfaceProvider {
-  public:
-    explicit GlfwVulkanSurfaceProvider(IWindowSystem* WindowSys);
-
-    [[nodiscard]] auto GetRequiredInstanceExtensions() const
-        -> std::expected<std::vector<const char*>, ErrorMessage> override;
-
-    [[nodiscard]] auto CreateSurface(vk::raii::Instance& Instance)
-        -> std::expected<vk::raii::SurfaceKHR, ErrorMessage> override;
-
-    [[nodiscard]] auto GetFramebufferExtent() const -> FramebufferExtent override;
-
-  private:
-    IWindowSystem* m_WindowSystem = nullptr;
-    GLFWwindow*    m_Window       = nullptr;
 };
 
 /// @brief Create the Vulkan surface adapter for @p WindowSys.

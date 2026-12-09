@@ -156,10 +156,6 @@ GlfwWindowSystem::~GlfwWindowSystem() {
     return m_Window;
 }
 
-[[nodiscard]] auto GetGlfwNativeHandle(const IWindowSystem& WindowSystem) -> GLFWwindow* {
-    return static_cast<const GlfwWindowSystem&>(WindowSystem).GetNativeHandle();
-}
-
 [[nodiscard]] auto GlfwWindowSystem::GetEventDispatcher() -> entt::dispatcher& {
     return m_EventDispatcher;
 }
