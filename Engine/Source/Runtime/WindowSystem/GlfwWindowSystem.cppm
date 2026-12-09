@@ -13,9 +13,10 @@ import std;
 
 namespace SoulEngine {
 
-class GlfwWindowSystem final : public IWindowSystem {
+export class GlfwWindowSystem final : public IWindowSystem {
   public:
-    GlfwWindowSystem() = default;
+    /// @brief Take ownership of a live window and its initialized GLFW runtime on the Game thread.
+    explicit GlfwWindowSystem(GLFWwindow& Window);
     ~GlfwWindowSystem() override;
 
     GlfwWindowSystem(const GlfwWindowSystem&)                    = delete;
@@ -23,7 +24,8 @@ class GlfwWindowSystem final : public IWindowSystem {
     GlfwWindowSystem(GlfwWindowSystem&&)                         = delete;
     auto operator=(GlfwWindowSystem&&) -> GlfwWindowSystem&      = delete;
 
-    [[nodiscard]] static auto Create() -> std::expected<UPtr<IWindowSystem>, ErrorMessage>;
+    /// @brief Initialize GLFW and create its main window on the Game thread.
+    [[nodiscard]] static auto Create() -> std::expected<UPtr<GlfwWindowSystem>, ErrorMessage>;
 
     [[nodiscard]] auto GetType() const -> WindowSystemType override;
 
@@ -57,16 +59,12 @@ class GlfwWindowSystem final : public IWindowSystem {
 
     static auto OnMouseButton(GLFWwindow* Win, int Button, int Action, int /*Mods*/) -> void;
 
-    GLFWwindow*       m_Window = nullptr;
-    String            m_Title;
+    GLFWwindow* const m_Window;
     FramebufferExtent m_Extent; ///< Current framebuffer extent (kept in sync on resize)
     std::array<std::queue<InputTransition>, magic_enum::enum_count<WindowKey>()>         m_KeySequences         = {};
     std::array<std::queue<InputTransition>, magic_enum::enum_count<WindowMouseButton>()> m_MouseButtonSequences = {};
     CursorMode m_CursorMode = CursorMode::Normal;
 };
-
-/// @brief Create the GLFW window system on the Game thread.
-export [[nodiscard]] auto CreateGlfwWindowSystem() -> std::expected<UPtr<IWindowSystem>, ErrorMessage>;
 
 /// @brief Borrow the native window from a window system whose type is Glfw.
 export [[nodiscard]] auto GetGlfwNativeHandle(const IWindowSystem& WindowSystem) -> GLFWwindow*;

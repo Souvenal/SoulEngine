@@ -7,7 +7,7 @@ import std;
 namespace SoulEngine {
 
 [[nodiscard]] auto CreateWindowSystem() -> std::expected<UPtr<IWindowSystem>, ErrorMessage> {
-    return CreateGlfwWindowSystem();
+    return GlfwWindowSystem::Create();
 }
 
 } // namespace SoulEngine

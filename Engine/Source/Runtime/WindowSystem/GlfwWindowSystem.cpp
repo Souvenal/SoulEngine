@@ -83,17 +83,29 @@ auto GLFWErrorCallback(int ErrorCode, const char* Description) -> void {
     }
 }
 
-GlfwWindowSystem::~GlfwWindowSystem() {
-    if (m_Window) {
-        if (ImGui::GetCurrentContext() && ImGui::GetIO().BackendPlatformUserData)
-            ImGui_ImplGlfw_Shutdown();
-        glfwDestroyWindow(m_Window);
-    }
+GlfwWindowSystem::GlfwWindowSystem(GLFWwindow& Window) : m_Window(&Window) {
+    glfwSetWindowUserPointer(m_Window, this);
+    glfwSetFramebufferSizeCallback(m_Window, &GlfwWindowSystem::OnFramebufferResize);
+    glfwSetWindowFocusCallback(m_Window, &GlfwWindowSystem::OnWindowFocus);
+    glfwSetKeyCallback(m_Window, &GlfwWindowSystem::OnKey);
+    glfwSetScrollCallback(m_Window, &GlfwWindowSystem::OnScroll);
+    glfwSetCursorPosCallback(m_Window, &GlfwWindowSystem::OnCursorPosition);
+    glfwSetMouseButtonCallback(m_Window, &GlfwWindowSystem::OnMouseButton);
 
+    // Use framebuffer size rather than window size because Vulkan renders to drawable pixels.
+    // GLFW window size is logical screen coordinates and can be smaller than the framebuffer
+    // on HiDPI/Retina displays.
+    glfwGetFramebufferSize(m_Window, &m_Extent.Width, &m_Extent.Height);
+}
+
+GlfwWindowSystem::~GlfwWindowSystem() {
+    if (ImGui::GetCurrentContext() && ImGui::GetIO().BackendPlatformUserData)
+        ImGui_ImplGlfw_Shutdown();
+    glfwDestroyWindow(m_Window);
     glfwTerminate();
 }
 
-[[nodiscard]] auto GlfwWindowSystem::Create() -> std::expected<UPtr<IWindowSystem>, ErrorMessage> {
+[[nodiscard]] auto GlfwWindowSystem::Create() -> std::expected<UPtr<GlfwWindowSystem>, ErrorMessage> {
     glfwSetErrorCallback(&GLFWErrorCallback);
 
     if (!glfwInit()) {
@@ -101,7 +113,6 @@ GlfwWindowSystem::~GlfwWindowSystem() {
         glfwGetError(&Desc);
         return std::unexpected(ErrorMessage(Format("glfwInit failed: {}", Desc ? Desc : "unknown error")));
     }
-    auto Result = std::make_unique<GlfwWindowSystem>();
 
     // GLFW was originally designed to create an OpenGL context, and we need to tell it not to do so.
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
@@ -111,35 +122,25 @@ GlfwWindowSystem::~GlfwWindowSystem() {
     const auto WindowHeight = CVarWindowResolutionY.Get();
     // Application.Name is registered by the Launch module; the fallback here only guards against its
     // registration being dead-stripped.
-    Result->m_Title         = CVarManager::Get().Find<String>("Application.Name").value_or("SoulEngine");
+    const auto Title        = CVarManager::Get().Find<String>("Application.Name").value_or("SoulEngine");
 
-    Result->m_Window = glfwCreateWindow(WindowWidth, WindowHeight, Result->m_Title.c_str(), nullptr, nullptr);
-
-    if (!Result->m_Window) {
+    // NOLINT-RAW-MEM: GlfwWindowSystem owns the window returned by GLFW.
+    auto* Window = glfwCreateWindow(WindowWidth, WindowHeight, Title.c_str(), nullptr, nullptr);
+    if (!Window) {
         const char* Desc = nullptr;
         glfwGetError(&Desc);
-        return std::unexpected(ErrorMessage(Format("glfwCreateWindow failed: {}", Desc ? Desc : "unknown error")));
+        auto Error = ErrorMessage(Format("glfwCreateWindow failed: {}", Desc ? Desc : "unknown error"));
+        glfwTerminate();
+        return std::unexpected(std::move(Error));
     }
 
-    glfwSetWindowUserPointer(Result->m_Window, Result.get());
-    glfwSetFramebufferSizeCallback(Result->m_Window, &GlfwWindowSystem::OnFramebufferResize);
-    glfwSetWindowFocusCallback(Result->m_Window, &GlfwWindowSystem::OnWindowFocus);
-    glfwSetKeyCallback(Result->m_Window, &GlfwWindowSystem::OnKey);
-    glfwSetScrollCallback(Result->m_Window, &GlfwWindowSystem::OnScroll);
-    glfwSetCursorPosCallback(Result->m_Window, &GlfwWindowSystem::OnCursorPosition);
-    glfwSetMouseButtonCallback(Result->m_Window, &GlfwWindowSystem::OnMouseButton);
-
-    // Use framebuffer size rather than window size because Vulkan renders to drawable pixels.
-    // GLFW window size is logical screen coordinates and can be smaller than the framebuffer
-    // on HiDPI/Retina displays.
-    glfwGetFramebufferSize(Result->m_Window, &Result->m_Extent.Width, &Result->m_Extent.Height);
-
+    auto Result = std::make_unique<GlfwWindowSystem>(*Window);
     LogInfo("Window created: window={}x{}, framebuffer={}x{} \"{}\"",
             WindowWidth,
             WindowHeight,
             Result->m_Extent.Width,
             Result->m_Extent.Height,
-            Result->m_Title);
+            Title);
     return Result;
 }
 
@@ -153,10 +154,6 @@ GlfwWindowSystem::~GlfwWindowSystem() {
 
 [[nodiscard]] auto GlfwWindowSystem::GetNativeHandle() const -> GLFWwindow* {
     return m_Window;
-}
-
-[[nodiscard]] auto CreateGlfwWindowSystem() -> std::expected<UPtr<IWindowSystem>, ErrorMessage> {
-    return GlfwWindowSystem::Create();
 }
 
 [[nodiscard]] auto GetGlfwNativeHandle(const IWindowSystem& WindowSystem) -> GLFWwindow* {
