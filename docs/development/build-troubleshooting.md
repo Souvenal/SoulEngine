@@ -1,10 +1,10 @@
 # Build Troubleshooting
 
-Verified failure signatures and repairs for the SoulEngine build. Read this before diagnosing any environment, dependency, or configuration failure — most of these have known one-command repairs. Agents should also search their project memory (OpenViking experiences/preferences) before running diagnostic loops; this doc records the same knowledge in repo-visible form.
+Common build failure signatures and recovery steps for SoulEngine.
 
 ## Generic configuration failure: `error: <no error object>`
 
-**Signature.** `xmake` fails configuration or package resolution with a bare `error: <no error object>` plus a note like "the following packages were not found in any repository" naming packages that ARE defined in the project (for example `imgui-club`), or downstream targets report `ld: library 'vulkan-headers' not found` for packages that installed fine before.
+**Signature.** Configuration or package resolution fails with `error: <no error object>` or reports that a declared package is missing from every repository. A later build may also fail to link a package that previously resolved.
 
 **Cause.** xmake lost its package-cache/configuration state: after `xmake clean --all`, a wiped `.xmake/` directory, or a package-repo sync, the local package index no longer resolves project-defined or repo packages.
 
@@ -16,36 +16,37 @@ xmake f -y      # reconfigure
 xmake -y        # build
 ```
 
-Do NOT keep digging through linker logs while configuration is broken — fix configuration first; the link errors disappear with it.
+Restore package resolution before investigating any remaining linker errors.
 
 ## Stale module dependency scans
 
-**Signature.** A source file cannot import an existing module after its dependencies change. Clang may report `definition of module 'X' is not available` or `fatal error: module 'RenderGraph.PipelineRegistry' not found`.
+**Signature.** A source file cannot import an existing module after its dependencies change. Clang may report `definition of module 'X' is not available` or `fatal error: module 'X' not found`.
 
-**Cause.** xmake's cached module dependency scan predates the import change.
+**Possible cause.** If the module is present and its dependency is declared correctly, xmake's cached dependency scan may predate the import change.
 
 **Repair (escalating, stop at the first one that works).**
 
 1. Rebuild the affected targets narrowly: `xmake -y <TargetA> <TargetB>`.
 2. Regenerate the scan of the owning module: `xmake -y -r <Module>`.
-3. Reconfigure in the worktree's existing build mode, then rebuild. For a release worktree, use `xmake f -c -y -m release`. This recovered the RenderGraph test target after a rebase when the targeted rebuilds failed.
+3. Reconfigure with `xmake f -c -y -m <current-mode>`, substituting the worktree’s existing build mode, then rebuild the affected targets.
 
-## Clang frontend crash while compiling Editor
+## Clang frontend crashes
 
-**Signature.** On macOS with Clang 23.1.4, compiling Editor source files after a rebase repeatedly reported `clang frontend command failed due to signal`.
+**Signature.** A compile command reports `clang frontend command failed due to signal`.
 
-**Verified recovery.** Clean only the Editor targets, then rebuild and run the SettingsPanel suite.
+**Recovery.** If the crash repeats after reconfiguration, identify the failing target from the build log. When a module has separate interface and implementation targets, clean both if they are affected. Replace the placeholders below with the actual target names.
 
-```bash
-xmake clean Editor Editor.Impl
-xmake test --output-on-failure 'TestsForEditor_SettingsPanel/*'
+```sh
+xmake clean <affected-targets>
+xmake -y <affected-targets>
+xmake test --output-on-failure '<test-target>/*'
 ```
 
-This recovered the suite in the affected worktrees. The compiler crash's root cause remains unconfirmed.
+Run the last command when a registered test covers the affected code. If the crash persists, save the compiler version and failing invocation for diagnosis. A successful rebuild establishes recovery, while the cause of the crash still requires investigation.
 
 ## `xmake clean --all` is not a troubleshooting tool
 
-`xmake clean --all` deletes generated build artifacts AND disturbs package-cache state; on this project it repeatedly produced the generic configuration failure above, which then blocked unrelated work for long spans. Do not reach for it. The escalation ladder in the previous section handles every staleness case it was historically invoked for. If you believe nothing short of a full wipe can help, delete the project-generated `build/` directory (after verifying its resolved path is inside the workspace) and run `xmake repo -u` before reconfiguring — that restores package state too.
+`xmake clean --all` can invalidate local package configuration. Start with the target-scoped rebuild and reconfiguration above. If a full rebuild is needed, remove the project-generated `build/` directory after verifying its resolved path is inside the workspace, run `xmake repo -u`, then reconfigure in the existing build mode.
 
 ## Missing system packages
 
