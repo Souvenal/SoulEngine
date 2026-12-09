@@ -10,12 +10,18 @@ Independent development uses short-lived feature branches created from the lates
 
 1. Fetch the latest remote state and create a feature branch from the current `origin/main`.
 2. Implement, validate, and review the change on that feature branch at a recorded head.
-3. Unless the change is explicitly local-only, normally push the branch and open a Draft pull request directly to `main`; no separate pre-Draft approval is required. Record the exact base, head, and evidence. The maintainer explicitly controls readiness. Ordinary pull request CI reports separate macOS and Windows checks that build the engine and registered test targets, plus the existing `pre-commit.ci - pr` check.
+3. Unless the change is explicitly local-only, push the branch and open a PR directly to `main`. Choose its state using [PR readiness and review](#pr-readiness-and-review). Record the exact base, head, and evidence. Ordinary pull request CI reports separate macOS and Windows checks that build the engine and registered test targets, plus the existing `pre-commit.ci - pr` check.
 4. After maintainer review and required checks pass, the maintainer adds the pull request to the `main` merge queue. The queue validates the exact queued combination against the latest `main` baseline through the `merge_group` workflow.
 5. The maintainer completes the pull request with squash merge, producing one concentrated mainline commit for the reviewed development effort.
 6. After the merge is verified on `main`, the maintainer may delete the feature branch.
 
 A queued pull request that conflicts or fails validation can be removed or fixed without indefinitely blocking unrelated candidates. Ordinary pull request runs and merge-group runs use cancellation groups that discard obsolete work for the same candidate while keeping distinct candidates separate.
+
+## PR Readiness and Review
+
+- **Draft.** Use Draft for early visibility when the scope is unsettled, core work is still in progress, or local validation needed for review is missing. Honor explicit requests to keep a PR in Draft.
+- **Ready for review.** Open the PR Ready or promote an existing Draft as soon as the agreed scope is implemented, relevant local checks pass, and the PR records the issue, changes, and validation for the current head. Report pending hosted CI in the handoff. Maintainer approval and required checks gate the merge.
+- **Follow-up review.** Keep the PR Ready during ordinary review revisions. Push fixes to the same PR, rerun affected checks, and summarize addressed feedback, outstanding decisions, and evidence at the new head. Request re-review where GitHub supports it. Return to Draft when a major redesign or an unresolved blocker makes continued review premature.
 
 ## Dependent Capability Stacks
 
@@ -35,7 +41,7 @@ Use a stack when a leaf requires unmerged parent code or an earlier leaf's contr
 
 ### Publish and integrate stacked PRs
 
-1. After local validation and review, follow the [Draft publication procedure](#independent-pull-request-workflow). Use a normal branch push for first publication and record the Draft URL, exact base and head, dependencies, and evidence.
+1. Follow [PR readiness and review](#pr-readiness-and-review) for each leaf. Use a normal branch push for first publication and record the PR URL, exact base and head, dependencies, and evidence.
 2. In a single-parent stack, target the capability branch from the first leaf and the immediate parent branch from each dependent leaf. Keep each leaf's delivered history linear, with `parent..leaf` containing its ticket commits. Follow a different target when the maintainer has explicitly approved it. A capability-targeted PR with unmerged dependencies includes their changes in its GitHub diff. A multi-parent PR requires review against its recorded assembly because one GitHub base represents only one branch.
 3. Integrate each leaf through its own authorized PR merge. An unmerged parent head or a local assembly supplies code for downstream work. Record actual readiness, maintainer approval, and merges separately from local validation.
 
@@ -68,9 +74,9 @@ Use a uniquely named disposable branch for combined validation outside a leaf's 
 
 1. Wait until every required leaf PR is `PR-merged`. Verify that the actual capability branch contains every required leaf PR's resulting integration commit; record each integration commit, its containment check, and the exact capability tip. After squash merge, verify the new integrated commit rather than requiring ancestry from the old leaf head. Local leaf merges do not satisfy this gate.
 2. Review the combined diff and run the capability acceptance checks at that exact tip. Disposable assembly results are supporting evidence only.
-3. After combined acceptance and final review pass at the recorded capability head, follow the workflow's default Draft publication procedure for the capability PR to `main` unless explicitly local-only. Maintainer readiness and merge remain separate gates. Claim `main-delivered` only after that PR actually merges and the resulting `main` commit and required checks are verified. Issue closure and cleanup remain separate repository-gated actions.
+3. After combined acceptance and final review pass at the recorded capability head, deliver the capability PR to `main` as [Ready for review](#pr-readiness-and-review) unless it is explicitly local-only or requested as Draft. Claim `main-delivered` only after that PR actually merges and the resulting `main` commit and required checks are verified. Issue closure and cleanup remain separate repository-gated actions.
 
-**Done when:** all required leaf PRs are merged, final capability review and combined acceptance pass on the merged baseline, and the capability either has a `draft-PR-open` PR targeting `main` or is explicitly local-only. Delivery is complete only after merge verification.
+**Done when:** all required leaf PRs are merged, final capability review and combined acceptance pass on the merged baseline, and the capability is Ready for review in a PR targeting `main` or has been handed off in the explicitly requested Draft or local-only state. Delivery is complete only after merge verification.
 
 ### State vocabulary
 
@@ -79,8 +85,8 @@ Use these exact labels in shared stack records. Apply the PR states to each leaf
 | State | Meaning |
 | --- | --- |
 | `implemented-locally` | The scoped diff is committed in its dedicated worktree with appropriate local validation; no review, PR, approval, or integration is implied. |
-| `draft-PR-open` | A Draft PR exists at the recorded target/base/head with evidence; it is not Ready, approved, merged, or integrated. |
-| `PR-open` | The PR is non-draft/Ready after explicit maintainer readiness approval at the recorded head; merge remains separate. |
+| `draft-PR-open` | A Draft PR exists at the recorded target, base, and head. It shares work ahead of formal review. |
+| `PR-open` | The PR is Ready for review at the recorded head. Maintainer approval and integration have their own states. |
 | `maintainer-approved` | The required maintainer approval is explicit for the current change; the PR is not thereby merged. |
 | `PR-merged` | The named PR is actually merged into its recorded target; record the resulting integration commit. |
 | `capability-validated` | The capability tip contains every required leaf PR's resulting integration commit, and final capability review and combined acceptance pass at that exact tip; main delivery has not necessarily occurred. |

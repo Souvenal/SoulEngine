@@ -17,11 +17,13 @@ Follow the [shared stack workflow](../development/branch-model.md#dependent-capa
 
 1. Complete issue-context recovery before planning, implementing, reviewing, or resuming each ticket in the stack.
 2. Use `/tdd` for testable behavior. Run `/code-review` against the recorded implementation base for each leaf, repeat review after rebasing, and review the combined diff at the exact integrated capability tip. Resolve findings and rerun affected validation before recording the reviewed head as `agent-reviewed`. Maintainer approval is a separate event.
-3. Use `/pr` for the Draft PR body. Before publication, complete local validation and agent review for the recorded head, then follow the shared Draft publication procedure and [agent publication rules](#publication-on-behalf-of-the-maintainer). Include the base, head, validation, and review evidence in the handoff.
+3. Use `/pr` for the PR body. Follow [agent publication](#publication-on-behalf-of-the-maintainer) and include the base, head, validation, and review evidence in the handoff.
 
 ## Publication on behalf of the maintainer
 
-Publish issues, pull requests, and comments on behalf of the maintainer only when authorized. Before publishing a Draft PR, complete local validation and agent review at the recorded head. Follow the shared [branch and PR model](../development/branch-model.md) for Draft publication, readiness, and merge. Apply the [AI disclosure policy](../development/dev-workflow.md#maintainer-decisions-and-ai-disclosure) to work you contribute to a PR.
+Publish issues, pull requests, and comments on behalf of the maintainer only when authorized. Apply the [AI disclosure policy](../development/dev-workflow.md#maintainer-decisions-and-ai-disclosure) to work you contribute to a PR.
+
+For an authorized PR, open it Ready or promote the Draft when the [shared readiness criteria](../development/branch-model.md#pr-readiness-and-review) and agent review are satisfied at the current head. This policy authorizes the Ready transition. Follow explicit instructions to keep a PR Draft or the work local. Hand revised work back for review using the same PR. The maintainer decides approval and merge.
 
 ## Session Handoff
 
@@ -35,7 +37,7 @@ For a fresh session, “继续 #<ticket>” invokes issue-context recovery. Reco
 
 ### Publication contract
 
-Publish a compact handoff when design decisions converge, a session ends or transfers work, implementation pauses, or a review handoff is ready. When the user requests ticket work or a session handoff, publishing the scoped context comment is part of that request; approval gates for PR readiness, merges, issue closure, and cleanup remain separate.
+Publish a compact handoff when design decisions converge, a session ends or transfers work, implementation pauses, or a review handoff is ready. When the user requests ticket work or a session handoff, publishing the scoped context comment is part of that request; the publication rules govern PR readiness, and merge, issue closure, and cleanup have separate approval gates.
 
 Place each summary on the narrowest issue whose scope it affects: program-wide design on the root spec, capability interfaces or integration context on the capability issue, and implementation progress on the leaf ticket. Link broader context instead of copying it into every child. Post upward only when a finding changes an ancestor's scope, contract, shared constraints, or integration status.
 
