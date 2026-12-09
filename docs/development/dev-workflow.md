@@ -11,4 +11,4 @@ This workflow applies to every repository change, by human or agent, regardless 
 
 The maintainer sets project direction and acceptance criteria, reviews contributions, and decides when to approve and merge them. AI agents can draft issues and comments, implement changes, run checks, and prepare Draft PRs under the repository workflow.
 
-When an agent materially contributes to a PR, identify the agent and describe its work in the PR body, even if the PR is posted from the maintainer's account. For example, “Codex implemented the changes and ran the local test suite.” Apply this to new PRs and substantive work added to open PRs.
+Agents can publish issues, PRs, and comments on behalf of the maintainer when authorized. When an agent materially contributes to a PR, identify the agent and describe its work in the PR body. For example, “Codex implemented the changes and ran the local test suite.” Apply this to new PRs and substantive work added to open PRs.
