@@ -305,25 +305,34 @@ auto RasterRenderer::OnDetach() -> void {
 
     std::vector<RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>> AttributeBuffers;
     std::vector<RGBufferView<RHIBufferUsage::Vertex, RHIAccess::Read>>  VertexBuffers;
+    std::vector<RGBufferView<RHIBufferUsage::Vertex, RHIAccess::Read>>  SelectionVertexBuffers;
     std::vector<RGBufferView<RHIBufferUsage::Index, RHIAccess::Read>>   IndexBuffers;
     if (HasInstances) {
         AttributeBuffers.reserve(DrawGroups.size() * 4);
         VertexBuffers.reserve(DrawGroups.size() * VertexInputGeometryPass::VertexStreamCount);
+        if (WantOutline && SubmissionPath == RasterGeometrySubmissionPath::VertexInput)
+            SelectionVertexBuffers.reserve(DrawGroups.size() * VertexInputSelectionMaskPass::VertexStreamCount);
         IndexBuffers.reserve(DrawGroups.size());
         for (const auto& Group : DrawGroups) {
             const auto& Buffers = DrawData.GeometryBuffers[Group.GeometryID];
             const auto  ImportAttribute =
-                [&ViewGraph, &AttributeBuffers, &VertexBuffers](const RHIRef<RHIBuffer>& Buffer) -> void {
-                if (Buffer) {
-                    const auto Handle = ViewGraph.Import(Buffer);
-                    AttributeBuffers.emplace_back(Handle);
-                    VertexBuffers.emplace_back(Handle);
-                }
+                [&ViewGraph, &AttributeBuffers, &VertexBuffers](const RHIRef<RHIBuffer>& Buffer) -> RGBuffer {
+                if (!Buffer)
+                    return {};
+                const auto Handle = ViewGraph.Import(Buffer);
+                AttributeBuffers.emplace_back(Handle);
+                VertexBuffers.emplace_back(Handle);
+                return Handle;
             };
-            ImportAttribute(Buffers.PositionBuffer);
+            const auto Position = ImportAttribute(Buffers.PositionBuffer);
             ImportAttribute(Buffers.NormalBuffer);
             ImportAttribute(Buffers.TangentBuffer);
-            ImportAttribute(Buffers.TexCoordBuffer);
+            const auto TexCoord = ImportAttribute(Buffers.TexCoordBuffer);
+            // Selection uses the position and UV streams from the same geometry import.
+            if (WantOutline && SubmissionPath == RasterGeometrySubmissionPath::VertexInput) {
+                SelectionVertexBuffers.emplace_back(Position);
+                SelectionVertexBuffers.emplace_back(TexCoord);
+            }
             IndexBuffers.emplace_back(ViewGraph.Import(Buffers.IndexBuffer));
         }
 
@@ -472,19 +481,35 @@ auto RasterRenderer::OnDetach() -> void {
                                                    .Height = View.GetHeight(),
                                                    .Format = RHIFormat::R8_UNORM,
                                                    .Usage  = RHITextureUsage::RenderTarget | RHITextureUsage::Sampled});
-        ViewGraph.AddPass<SelectionMaskPass>({
-            .Mask                    = Mask,
-            .SelectedInstances       = SelectedInstances,
-            .SelectedIndirectBuffers = SelectedIndirectViews,
-            .GeometryTable           = GeometryTable,
-            .MaterialTable           = MaterialTable,
-            .FrameBuffer             = FrameCB,
-            .ViewBuffer              = ViewCB,
-            .AttributeBuffers        = AttributeBuffers,
-            .IndexBuffers            = IndexBuffers,
-            .LinearSampler           = SamplerLinearRef,
-            .DrawCount               = static_cast<Uint32>(IndirectCommands.size()),
-        });
+        if (SubmissionPath == RasterGeometrySubmissionPath::VertexInput) {
+            ViewGraph.AddPass<VertexInputSelectionMaskPass>({
+                .Mask                    = Mask,
+                .SelectedInstances       = SelectedInstances,
+                .SelectedIndirectBuffers = SelectedIndirectViews,
+                .MaterialTable           = MaterialTable,
+                .FrameBuffer             = FrameCB,
+                .ViewBuffer              = ViewCB,
+                .VertexBuffers           = SelectionVertexBuffers,
+                .IndexBuffers            = IndexBuffers,
+                .LinearSampler           = SamplerLinearRef,
+                .DrawCount               = static_cast<Uint32>(IndirectCommands.size()),
+            });
+        } else {
+            ViewGraph.AddPass<SelectionMaskPass>({
+                .Mask                    = Mask,
+                .SelectedInstances       = SelectedInstances,
+                .SelectedIndirectBuffers = SelectedIndirectViews,
+                .GeometryTable           = GeometryTable,
+                .MaterialTable           = MaterialTable,
+                .FrameBuffer             = FrameCB,
+                .ViewBuffer              = ViewCB,
+                .AttributeBuffers        = AttributeBuffers,
+                .IndexBuffers            = IndexBuffers,
+                .LinearSampler           = SamplerLinearRef,
+                .DrawCount               = static_cast<Uint32>(IndirectCommands.size()),
+            });
+        }
+
         ViewGraph.AddPass<SelectionOutlinePass>({
             .SceneColor     = SceneColor,
             .Mask           = Mask,
