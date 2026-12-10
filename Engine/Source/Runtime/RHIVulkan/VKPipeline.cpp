@@ -33,13 +33,13 @@ namespace SoulEngine {
 }
 
 [[nodiscard]] auto ValidateVertexInputLayout(const RHIGraphicsPipelineDesc& Desc) -> std::expected<void, ErrorMessage> {
-    const auto&                                ExplicitLayout   = Desc.State.VertexInputLayout;
-    std::array<bool, kMaxVertexBufferBindings> DeclaredBindings = {};
+    const auto&       ExplicitLayout = Desc.State.VertexInputLayout;
+    const auto        MaxBindings    = VulkanCapability::Get().GetProperties().limits.maxVertexInputBindings;
+    std::vector<bool> DeclaredBindings(MaxBindings, false);
     for (const auto& Binding : ExplicitLayout.Bindings) {
-        if (Binding.Binding >= kMaxVertexBufferBindings) {
-            return std::unexpected(ErrorMessage(Format("Vertex input binding {} exceeds supported binding count {}",
-                                                       Binding.Binding,
-                                                       kMaxVertexBufferBindings)));
+        if (Binding.Binding >= MaxBindings) {
+            return std::unexpected(ErrorMessage(
+                Format("Vertex input binding {} exceeds supported binding count {}", Binding.Binding, MaxBindings)));
         }
         if (Binding.Stride == 0)
             return std::unexpected(ErrorMessage(Format("Vertex input binding {} has zero stride", Binding.Binding)));
@@ -49,7 +49,7 @@ namespace SoulEngine {
     }
 
     for (const auto& Attr : ExplicitLayout.Attributes) {
-        if (Attr.Binding >= kMaxVertexBufferBindings || !DeclaredBindings[Attr.Binding]) {
+        if (Attr.Binding >= MaxBindings || !DeclaredBindings[Attr.Binding]) {
             return std::unexpected(ErrorMessage(Format(
                 "Vertex input attribute location {} references undeclared binding {}", Attr.Location, Attr.Binding)));
         }
@@ -501,7 +501,7 @@ auto VulkanGraphicsPipeline::Create(const VulkanResourceContext&   Context,
 
     Context.GetDebugUtils().SetObjectName(*VkPipeline, Name);
 
-    auto Ret            = std::make_unique<VulkanGraphicsPipeline>(String(Name), std::move(*Layout));
+    auto Ret = std::make_unique<VulkanGraphicsPipeline>(String(Name), std::move(*Layout), Desc.State.VertexInputLayout);
     Ret->m_VkPipeline   = std::move(VkPipeline);
     Ret->m_ColorFormats = ColorRHIFormats;
     Ret->m_DepthFormat  = Desc.State.DepthFormat;

@@ -113,9 +113,8 @@ template <typename TPass>
 // Aggregate walk
 
 // Hand-rolled aggregate field enumeration (no reflection): probe the aggregate's brace-acceptance arity at
-// compile time, then bind that many names with a structured binding. Fields not deriving from one of the two
-// view records (samplers, bindless arrays, CPU scalars) are passthrough — only views declare access. Cap: 16
-// fields per Parameter.
+// compile time, then bind that many names with a structured binding. Direct views and elements of owned view
+// vectors declare access. The aggregate supports up to 16 fields per Parameter.
 
 struct FieldProbe {
     template <typename T>
@@ -158,6 +157,17 @@ auto VisitField(RGTextureView<U, A, S>& Field, FnT& On) -> void {
 template <RHIBufferUsage U, RHIAccess A, RHISyncStage S, typename FnT>
 auto VisitField(RGBufferView<U, A, S>& Field, FnT& On) -> void {
     On(Field);
+}
+
+/// @brief Registers each element of an owned dynamic view collection.
+template <typename ViewT, typename FnT>
+auto VisitField(std::vector<ViewT>& Views, FnT& On) -> void {
+    if constexpr (requires(ViewT& View) {
+                      View.BindResourceTable(std::declval<const std::vector<RGResourceEntry>&>());
+                  }) {
+        for (auto& View : Views)
+            VisitField(View, On);
+    }
 }
 
 // Boilerplate generator for the structured-binding arities of ForEachView. Macros cannot be exported from a
@@ -385,8 +395,12 @@ export class RenderGraphBuilder {
                                          .Stage   = Field.Stage,
                                          .Range   = Field.Range});
             } else {
-                Node.Buffers.push_back(
-                    {.Buffer = Field.Buffer, .Usage = Field.Usage, .Access = Field.Access, .Stage = Field.Stage});
+                Node.Buffers.push_back({.Buffer = Field.Buffer,
+                                        .Usage  = Field.Usage,
+                                        .Access = Field.Access,
+                                        .Stage  = Field.Stage,
+                                        .Offset = Field.Offset,
+                                        .Range  = Field.Range});
             }
         });
 

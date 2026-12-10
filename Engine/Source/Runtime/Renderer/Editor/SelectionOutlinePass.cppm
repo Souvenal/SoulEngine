@@ -93,7 +93,7 @@ export class SelectionOutlinePass {
         Commands.SetViewport(
             0.0f, 0.0f, static_cast<Float32>(Target->GetWidth()), static_cast<Float32>(Target->GetHeight()));
         Commands.SetScissorRect(0, 0, Target->GetWidth(), Target->GetHeight());
-        Commands.Draw();
+        Commands.Draw({});
         return Commands;
     }
 };

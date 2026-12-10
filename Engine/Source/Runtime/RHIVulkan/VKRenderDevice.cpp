@@ -433,6 +433,9 @@ auto VulkanRenderDevice::EmitPassPrologue(vk::raii::CommandBuffer& Primary, cons
         const auto* Buffer = Transition.View.Buffer.TryGet();
         if (!Buffer)
             return std::unexpected(ErrorMessage("Execute: prologue references an invalid buffer"));
+        // A pending import can publish its creation usage after RenderGraph compiles the pass.
+        if (!magic_enum::enum_flags_test(Buffer->GetUsage(), Transition.View.Usage))
+            return std::unexpected(ErrorMessage("Execute: prologue buffer usage exceeds its creation usage"));
         const auto&  VulkanBuf = static_cast<const VulkanBuffer&>(*Buffer);
         // Belt slices track at their allocation offset; persistent (imported) buffers track at offset 0.
         const auto   Prop      = VulkanBuf.GetProp<TransientBufferProp>();
@@ -452,22 +455,27 @@ auto VulkanRenderDevice::EmitPassPrologue(vk::raii::CommandBuffer& Primary, cons
         const auto* Target = Transition.View.Texture.TryGet();
         if (!Target)
             return std::unexpected(ErrorMessage("Execute: prologue references an invalid texture"));
+        if (!magic_enum::enum_flags_test(Target->GetUsage(), Transition.View.Usage))
+            return std::unexpected(ErrorMessage("Execute: prologue texture usage exceeds its creation usage"));
         const auto& VulkanTarget = static_cast<const VulkanTexture&>(*Target);
         if (!VulkanTarget.GetVkImage())
             return std::unexpected(ErrorMessage("Execute: prologue texture has no active image"));
-        const auto Aspect = ToVkImageAspect(VulkanTarget.GetFormat());
-        // Ranges are always concrete for the tracker: a whole-chain view resolves against the payload's
-        // own mip count here.
-        const auto Range =
-            vk::ImageSubresourceRange{.aspectMask     = Aspect,
-                                      .baseMipLevel   = Transition.View.Range.MipLevelCount == kRHIRemainingSubresources
-                                                            ? 0
-                                                            : Transition.View.Range.BaseMipLevel,
-                                      .levelCount     = Transition.View.Range.MipLevelCount == kRHIRemainingSubresources
-                                                            ? VulkanTarget.GetMipLevelCount()
-                                                            : Transition.View.Range.MipLevelCount,
-                                      .baseArrayLayer = 0,
-                                      .layerCount     = 1};
+        const auto  Aspect    = ToVkImageAspect(VulkanTarget.GetFormat());
+        // Expand the declared remaining-mips range before handing it to the state tracker.
+        const auto& ViewRange = Transition.View.Range;
+        if (ViewRange.BaseMipLevel >= VulkanTarget.GetMipLevelCount() || ViewRange.MipLevelCount == 0 ||
+            (ViewRange.MipLevelCount != kRHIRemainingSubresources &&
+             ViewRange.MipLevelCount > VulkanTarget.GetMipLevelCount() - ViewRange.BaseMipLevel))
+            return std::unexpected(ErrorMessage("Execute: prologue texture mip range is invalid"));
+        const auto Range = vk::ImageSubresourceRange{
+            .aspectMask     = Aspect,
+            .baseMipLevel   = ViewRange.BaseMipLevel,
+            .levelCount     = ViewRange.MipLevelCount == kRHIRemainingSubresources
+                                  ? VulkanTarget.GetMipLevelCount() - ViewRange.BaseMipLevel
+                                  : ViewRange.MipLevelCount,
+            .baseArrayLayer = 0,
+            .layerCount     = 1,
+        };
         m_ResourceContext->GetImageTracker().Transition(
             Primary,
             VulkanTarget.GetVkImage(),

@@ -16,6 +16,9 @@ namespace SoulEngine {
 
 [[nodiscard]] auto InferStage(RHIBufferUsage Usage) -> RHISyncStage {
     switch (Usage) {
+    case RHIBufferUsage::Vertex:
+    case RHIBufferUsage::Index:
+        return RHISyncStage::VertexInput;
     case RHIBufferUsage::Indirect:
         return RHISyncStage::DrawIndirect;
     case RHIBufferUsage::TransferSrc:

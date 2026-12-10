@@ -154,9 +154,12 @@ struct RGBufferView {
     static constexpr RHISyncStage   Stage  = S;
 
     RGBuffer Buffer = {};
+    Uint64   Offset = 0;
+    Uint64   Range  = kRHIWholeBuffer;
 
     RGBufferView() = default;
-    RGBufferView(RGBuffer In) : Buffer(In) {}
+    RGBufferView(RGBuffer In, Uint64 InOffset = 0, Uint64 InRange = kRHIWholeBuffer)
+        : Buffer(In), Offset(InOffset), Range(InRange) {}
 
     /// @brief Associate the view with the builder's resource table at registration.
     auto BindResourceTable(const std::vector<RGResourceEntry>& Resources) -> void {
@@ -165,7 +168,7 @@ struct RGBufferView {
 
     /// @brief Read the realized reference and return an owning RHI view during pass compilation.
     [[nodiscard]] auto ResolvedView() const -> RHIBufferView {
-        RHIBufferView Result{.Access = Access, .Usage = Usage};
+        RHIBufferView Result{.Access = Access, .Usage = Usage, .Offset = Offset, .Range = Range};
         if (m_Resources && Buffer.Index < m_Resources->size())
             if (const auto* Prop = std::get_if<RGBufferProp>(&(*m_Resources)[Buffer.Index].Prop))
                 Result.Buffer = Prop->Resolved;
@@ -182,6 +185,8 @@ export struct RGBufferViewDeclaration {
     RHIBufferUsage Usage  = RHIBufferUsage::Unknown;
     RHIAccess      Access = RHIAccess::None;
     RHISyncStage   Stage  = RHISyncStage::None;
+    Uint64         Offset = 0;
+    Uint64         Range  = kRHIWholeBuffer;
 };
 
 /// @brief Texture access and subresource range declared by one registered view.
