@@ -32,11 +32,14 @@ export struct RHIDrawCmd {
     Uint32 VertexCount = 3;
 };
 
-/// @brief Draw one instance using vertex binding zero and 32-bit indices relative to the vertex view.
+/// @brief Draw instances using consecutive vertex bindings and 32-bit indices relative to the vertex views.
 export struct RHIDrawIndexedCmd {
-    RHIBufferView Vertices   = {};
-    RHIBufferView Indices    = {};
-    Uint32        IndexCount = 0;
+    std::array<RHIBufferView, kMaxVertexBufferBindings> VertexBuffers = {};
+    RHIBufferView                                       Indices       = {};
+    Uint32                                              BindingCount  = 0;
+    Uint32                                              IndexCount    = 0;
+    Uint32                                              InstanceCount = 1;
+    Uint32                                              FirstInstance = 0;
 };
 
 /// @brief Draw non-indexed primitives from GPU-written indirect commands.
@@ -111,8 +114,12 @@ export class RHIGraphicsCommandList {
 
     auto Draw() -> void;
 
-    /// @brief Record a direct indexed draw with one vertex stream and a CPU-supplied index count.
-    auto DrawIndexed(RHIBufferView Vertices, RHIBufferView Indices, Uint32 IndexCount) -> void;
+    /// @brief Record a direct indexed draw with CPU-supplied index and instance arguments.
+    auto DrawIndexed(std::span<const RHIBufferView> VertexBuffers,
+                     RHIBufferView                  Indices,
+                     Uint32                         IndexCount,
+                     Uint32                         InstanceCount,
+                     Uint32                         FirstInstance) -> void;
 
     auto DrawIndirect(RHIRef<RHIBuffer> IndirectBuffer,
                       Uint64            Offset    = 0,

@@ -9,6 +9,10 @@ FramesInFlight = 2
 # Supported values: "Raster", "RayTracing". When omitted: "Raster".
 DefaultRenderer = "Raster"
 
+[Render.Raster]
+# Verify fixed-function vertex input in the main Geometry pass with direct indexed draws.
+VertexInputDirect = false
+
 [Log]
 ConsoleLevel = "Info"
 FileLevel    = "Debug"
