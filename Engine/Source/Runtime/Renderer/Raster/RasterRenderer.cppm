@@ -12,6 +12,14 @@ import std;
 
 namespace SoulEngine {
 
+export enum class RasterGeometrySubmissionPath : Uint8 {
+    VertexPulling,
+    VertexInput,
+};
+
+/// @brief Read the Geometry submission path CVar once.
+export [[nodiscard]] auto GetRasterGeometrySubmissionPath() -> RasterGeometrySubmissionPath;
+
 export using RasterIndirectCommand = RHIIndexedIndirectCommand;
 
 /// @brief Geometry identity and command for one stable slot, built on Render and bound on RHI.
@@ -47,11 +55,13 @@ export class RasterRenderer final : public IRenderer {
   private:
     /// @brief Upload-gate the frame's instances: queue lazy uploads on first
     /// encounter, then keep only GPU-ready instances for this frame's tables.
-    [[nodiscard]] auto FilterInstances(std::span<const InstanceRecord> SourceInstances) -> std::vector<InstanceRecord>;
+    [[nodiscard]] auto FilterInstances(std::span<const InstanceRecord> SourceInstances,
+                                       RasterGeometrySubmissionPath    SubmissionPath) -> std::vector<InstanceRecord>;
 
     /// @brief Builds one view graph with the frame's shared presentation texture.
     [[nodiscard]] auto RenderView(std::vector<RHIPassGraph>&             PassGraphs,
                                   const RHIRef<RHITexture>&              BackBuffer,
+                                  RasterGeometrySubmissionPath           SubmissionPath,
                                   StringView                             ViewName,
                                   const SceneGpuData&                    DrawData,
                                   std::span<const RasterDrawGroup>       DrawGroups,
