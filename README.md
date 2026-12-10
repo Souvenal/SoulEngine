@@ -7,6 +7,10 @@ SoulEngine is a personal lightweight game engine built from scratch with modern 
 
 The project structure is inspired by Unreal Engine's modular design (see the `Engine/` directory), but where UE uses a directory convention (`Public/` vs `Private/`) to indicate module visibility, SoulEngine leverages **C++ modules** as a first-class language mechanism to enforce the same boundary natively.
 
+## Contributions
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to propose a change, submit it for review, and disclose substantive AI assistance.
+
 ## Design Pillars
 
 - **Learning-driven** — every system is an opportunity to understand how and why it works, not just to ship a feature

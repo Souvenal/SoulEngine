@@ -83,7 +83,8 @@ add_requireconfs("**.zlib", {override = true, system = false})
 --
 -- TODO(Souvenal): produce a minimal reproduction case and file an issue
 -- against xmake-io/xmake.
-add_requires("gtest[main]", {system = false})
+-- GoogleTest 1.17 guards the std::any printer for MSVC STL builds with RTTI disabled.
+add_requires("gtest[main] 1.17.0", {system = false})
 
 add_requires("magic_enum[modules]")
 
