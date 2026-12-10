@@ -6,6 +6,7 @@ import Core;
 import RHI;
 import vulkan;
 import std;
+import magic_enum;
 
 import RHIVulkan.Types;
 import RHIVulkan.Context;
@@ -172,6 +173,39 @@ auto VulkanGraphicsCmdVisitor::operator()(const RHISetScissorCmd& Cmd) -> void {
 
 auto VulkanGraphicsCmdVisitor::operator()(const RHIDrawCmd& Cmd) -> void {
     m_Buf.draw(Cmd.VertexCount, 1, 0, 0);
+}
+
+/// @brief Resolve a nonempty view of a persistent buffer created for the requested input role.
+[[nodiscard]] auto ResolveDrawBuffer(const RHIBufferView& View, RHIBufferUsage Usage) -> const VulkanBuffer* {
+    const auto* Buffer = View.Buffer.TryGet();
+    if (!Buffer || Buffer->GetLifetime() != RHILifetime::Persistent || View.Usage != Usage ||
+        !magic_enum::enum_flags_test(Buffer->GetUsage(), Usage) || View.Offset >= Buffer->GetSize() ||
+        View.Range == 0 || (View.Range != kRHIWholeBuffer && View.Range > Buffer->GetSize() - View.Offset))
+        return nullptr;
+
+    return static_cast<const VulkanBuffer*>(Buffer);
+}
+
+auto VulkanGraphicsCmdVisitor::operator()(const RHIDrawIndexedCmd& Cmd) -> void {
+    if (Cmd.IndexCount == 0)
+        return;
+
+    const auto* Vertices = ResolveDrawBuffer(Cmd.Vertices, RHIBufferUsage::Vertex);
+    const auto* Indices  = ResolveDrawBuffer(Cmd.Indices, RHIBufferUsage::Index);
+    if (!Vertices || !Indices || Cmd.Indices.Offset % sizeof(Uint32) != 0) {
+        m_Error = ErrorMessage("Direct indexed draw requires valid vertex and aligned index buffer views");
+        return;
+    }
+    const Uint64 IndexBytes =
+        Cmd.Indices.Range == kRHIWholeBuffer ? Indices->GetSize() - Cmd.Indices.Offset : Cmd.Indices.Range;
+    if (Cmd.IndexCount > IndexBytes / sizeof(Uint32)) {
+        m_Error = ErrorMessage("Direct indexed draw exceeds its index buffer view");
+        return;
+    }
+
+    m_Buf.bindVertexBuffers(0, {Vertices->GetVkBuffer()}, {Cmd.Vertices.Offset});
+    m_Buf.bindIndexBuffer(Indices->GetVkBuffer(), Cmd.Indices.Offset, vk::IndexType::eUint32);
+    m_Buf.drawIndexed(Cmd.IndexCount, 1, 0, 0, 0);
 }
 
 auto VulkanGraphicsCmdVisitor::operator()(const RHIDrawIndirectCmd& Cmd) -> void {

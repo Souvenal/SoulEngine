@@ -60,3 +60,4 @@ set_installdir("$(projectdir)/Engine/Binaries")
 includes("xmake/soul_module.lua")
 
 includes("Engine")
+includes("Applications/VertexInputDirect")

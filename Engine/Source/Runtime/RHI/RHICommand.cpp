@@ -20,6 +20,14 @@ auto RHIGraphicsCommandList::Draw() -> void {
     m_Commands.emplace_back(RHIDrawCmd{});
 }
 
+auto RHIGraphicsCommandList::DrawIndexed(RHIBufferView Vertices, RHIBufferView Indices, Uint32 IndexCount) -> void {
+    m_Commands.emplace_back(RHIDrawIndexedCmd{
+        .Vertices   = std::move(Vertices),
+        .Indices    = std::move(Indices),
+        .IndexCount = IndexCount,
+    });
+}
+
 auto RHIGraphicsCommandList::DrawIndirect(RHIRef<RHIBuffer> IndirectBuffer,
                                           Uint64            Offset,
                                           Uint32            DrawCount,

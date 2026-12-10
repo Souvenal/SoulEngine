@@ -27,11 +27,16 @@ export struct RHISetScissorCmd {
     Uint32 Height = 0;
 };
 
-/// @brief Draw non-indexed primitives. All geometry reaches shaders through
-/// vertex pulling (BDA) or indirect draws; there is no vertex-buffer binding path. The fullscreen-triangle
-/// users emit the default 3.
+/// @brief Draw non-indexed primitives, with three vertices by default for fullscreen triangles.
 export struct RHIDrawCmd {
     Uint32 VertexCount = 3;
+};
+
+/// @brief Draw one instance using vertex binding zero and 32-bit indices relative to the vertex view.
+export struct RHIDrawIndexedCmd {
+    RHIBufferView Vertices   = {};
+    RHIBufferView Indices    = {};
+    Uint32        IndexCount = 0;
 };
 
 /// @brief Draw non-indexed primitives from GPU-written indirect commands.
@@ -85,6 +90,7 @@ export struct RHIBlitNormalizedCmd {
 export using RHICommand = std::variant<RHISetViewportCmd,
                                        RHISetScissorCmd,
                                        RHIDrawCmd,
+                                       RHIDrawIndexedCmd,
                                        RHIDrawIndirectCmd,
                                        RHIDispatchCmd,
                                        RHITraceRaysCmd,
@@ -104,6 +110,9 @@ export class RHIGraphicsCommandList {
     auto SetScissorRect(Int32 X, Int32 Y, Uint32 W, Uint32 H) -> void;
 
     auto Draw() -> void;
+
+    /// @brief Record a direct indexed draw with one vertex stream and a CPU-supplied index count.
+    auto DrawIndexed(RHIBufferView Vertices, RHIBufferView Indices, Uint32 IndexCount) -> void;
 
     auto DrawIndirect(RHIRef<RHIBuffer> IndirectBuffer,
                       Uint64            Offset    = 0,
