@@ -35,6 +35,9 @@ export class VulkanGraphicsCmdVisitor final {
 
     auto operator()(const RHIDrawCmd& Cmd) -> void;
 
+    /// @brief Bind the vertex and index views and record their direct draw.
+    auto operator()(const RHIDrawIndexedCmd& Cmd) -> void;
+
     auto operator()(const RHIDrawIndirectCmd& Cmd) -> void;
 
   private:

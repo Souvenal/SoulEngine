@@ -13,7 +13,9 @@ public ParameterBlock<RasterFrameViewResources> g_rasterFrameView;
 
 public struct RasterDrawResources {
     public StructuredBuffer<InstanceRecord>   instances;
+#if !defined(SOUL_GEOMETRY_VERTEX_INPUT)
     public GeometryRecordTable                geometryTable;
+#endif
     public StructuredBuffer<MaterialRecord>   materials;
 };
 
@@ -28,12 +30,8 @@ struct VSOutput {
     nointerpolation uint instanceIndex;
 };
 
-[shader("vertex")]
-VSOutput vertMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID, uint startInstance : SV_StartInstanceLocation) {
+VSOutput buildRasterVertexOutput(VertexInfo vtx, InstanceRecord instanceData, uint instanceIndex) {
     VSOutput output;
-    uint instanceIndex = instanceID + startInstance;
-    InstanceRecord instanceData = g_rasterDraw.instances[instanceIndex];
-    VertexInfo vtx = g_rasterDraw.geometryTable.pullVertex(instanceData.geometryID, vertexID);
     float4 worldPosition = mul(float4(vtx.position, 1.0), instanceData.worldTransform);
     float3x3 worldTransform = (float3x3)instanceData.worldTransform;
     output.worldPosition = worldPosition.xyz;
@@ -46,6 +44,33 @@ VSOutput vertMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID, 
     output.position = mul(worldPosition, g_rasterFrameView.view.viewProjection);
     return output;
 }
+
+#if defined(SOUL_GEOMETRY_VERTEX_INPUT)
+[shader("vertex")]
+VSOutput vertVertexInputMain(
+    float3 position : POSITION,
+    float3 normal : NORMAL,
+    float4 tangent : TANGENT,
+    float2 uv : TEXCOORD,
+    uint instanceID : SV_InstanceID,
+    uint startInstance : SV_StartInstanceLocation) {
+    VertexInfo vtx;
+    vtx.position = position;
+    vtx.normal = normal;
+    vtx.tangent = tangent;
+    vtx.uv = uv;
+    uint instanceIndex = instanceID + startInstance;
+    return buildRasterVertexOutput(vtx, g_rasterDraw.instances[instanceIndex], instanceIndex);
+}
+#else
+[shader("vertex")]
+VSOutput vertMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID, uint startInstance : SV_StartInstanceLocation) {
+    uint instanceIndex = instanceID + startInstance;
+    InstanceRecord instanceData = g_rasterDraw.instances[instanceIndex];
+    VertexInfo vtx = g_rasterDraw.geometryTable.pullVertex(instanceData.geometryID, vertexID);
+    return buildRasterVertexOutput(vtx, instanceData, instanceIndex);
+}
+#endif
 
 [shader("fragment")]
 GBufferPixel fragMain(VSOutput input) {

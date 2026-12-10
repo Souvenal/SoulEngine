@@ -61,7 +61,9 @@ export class GeometryPass {
         Uint32                                                         DrawCount          = 0;
     };
 
-    [[nodiscard]] static auto BuildAttachments(const Parameter& Params) -> RHIGraphicsAttachments {
+    /// @brief Resolves the GBuffer attachments and clear values shared by raster geometry passes.
+    template <typename PassParameter>
+    [[nodiscard]] static auto BuildAttachments(const PassParameter& Params) -> RHIGraphicsAttachments {
         return RHIGraphicsAttachments{
             .ColorAttachments =
                 {
@@ -82,14 +84,22 @@ export class GeometryPass {
         };
     }
 
-    [[nodiscard]] static auto BuildBindings(const Parameter& Params) -> RHIShaderBindings {
+    /// @brief Binds the frame, view, instance, and material data shared by raster geometry passes.
+    template <typename PassParameter>
+    [[nodiscard]] static auto BuildCommonBindings(const PassParameter& Params) -> RHIShaderBindings {
         RHIShaderBindings Bindings;
         Bindings.SetBuffer("g_rasterFrameView.frame", Params.FrameBuffer.ResolvedView());
         Bindings.SetBuffer("g_rasterFrameView.view", Params.ViewBuffer.ResolvedView());
         Bindings.SetSampler("g_rasterFrameView.linearSampler", RHISamplerView{.Sampler = Params.LinearSampler});
         Bindings.SetBuffer("g_rasterDraw.instances", Params.InstanceBuffer.ResolvedView());
-        Bindings.SetBuffer("g_rasterDraw.geometryTable.records", Params.GeometryBuffer.ResolvedView());
         Bindings.SetBuffer("g_rasterDraw.materials", Params.MaterialBuffer.ResolvedView());
+        return Bindings;
+    }
+
+    /// @brief Binds the shared resources and geometry address table for vertex pulling.
+    [[nodiscard]] static auto BuildBindings(const Parameter& Params) -> RHIShaderBindings {
+        auto Bindings = BuildCommonBindings(Params);
+        Bindings.SetBuffer("g_rasterDraw.geometryTable.records", Params.GeometryBuffer.ResolvedView());
         return Bindings;
     }
 

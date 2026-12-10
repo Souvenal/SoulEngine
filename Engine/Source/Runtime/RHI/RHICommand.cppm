@@ -27,11 +27,19 @@ export struct RHISetScissorCmd {
     Uint32 Height = 0;
 };
 
-/// @brief Draw non-indexed primitives. All geometry reaches shaders through
-/// vertex pulling (BDA) or indirect draws; there is no vertex-buffer binding path. The fullscreen-triangle
-/// users emit the default 3.
+/// @brief Draw non-indexed primitives, with three vertices by default for fullscreen triangles.
 export struct RHIDrawCmd {
     Uint32 VertexCount = 3;
+};
+
+/// @brief Draw instances using consecutive vertex bindings and 32-bit indices relative to the vertex views.
+export struct RHIDrawIndexedCmd {
+    std::array<RHIBufferView, kMaxVertexBufferBindings> VertexBuffers = {};
+    RHIBufferView                                       Indices       = {};
+    Uint32                                              BindingCount  = 0;
+    Uint32                                              IndexCount    = 0;
+    Uint32                                              InstanceCount = 1;
+    Uint32                                              FirstInstance = 0;
 };
 
 /// @brief Draw non-indexed primitives from GPU-written indirect commands.
@@ -85,6 +93,7 @@ export struct RHIBlitNormalizedCmd {
 export using RHICommand = std::variant<RHISetViewportCmd,
                                        RHISetScissorCmd,
                                        RHIDrawCmd,
+                                       RHIDrawIndexedCmd,
                                        RHIDrawIndirectCmd,
                                        RHIDispatchCmd,
                                        RHITraceRaysCmd,
@@ -104,6 +113,13 @@ export class RHIGraphicsCommandList {
     auto SetScissorRect(Int32 X, Int32 Y, Uint32 W, Uint32 H) -> void;
 
     auto Draw() -> void;
+
+    /// @brief Record a direct indexed draw with CPU-supplied index and instance arguments.
+    auto DrawIndexed(std::span<const RHIBufferView> VertexBuffers,
+                     RHIBufferView                  Indices,
+                     Uint32                         IndexCount,
+                     Uint32                         InstanceCount,
+                     Uint32                         FirstInstance) -> void;
 
     auto DrawIndirect(RHIRef<RHIBuffer> IndirectBuffer,
                       Uint64            Offset    = 0,

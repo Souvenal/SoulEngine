@@ -3,6 +3,7 @@
 ## Declare resource use in `Parameter`
 
 - Declare every graph resource the pass accesses as an `RGTextureView` or `RGBufferView`, including indirect arguments and buffers read through device addresses.
+- Use an owned `std::vector<RGBufferView<...>>` for a collection of buffer views whose size is determined when wiring the pass. Every element declares a separate access.
 - Use one `Usage` per view. If a resource serves multiple roles, use a separate view for each role. The resource's creation usage must include every role it serves.
 - Use `Read` to consume existing contents, `Write` to produce contents, and `Read | Write` when an access does both. A color attachment that loads existing contents and blends into them declares `Read | Write`. An attachment that clears and writes declares `Write`.
 - Declare usage, access, and any explicit stage on the `Parameter` field. Supply the resource handle at `AddPass` and select a texture mip range when needed. Within one graph, share the same imported handle across passes that access the same resource.
