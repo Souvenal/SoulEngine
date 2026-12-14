@@ -107,10 +107,10 @@ auto VertexInputGeometryPass::BuildPipelineRequest() -> GraphicsPipelineRequest 
                        {.Binding = 1, .Stride = 3 * sizeof(Float32)},
                        {.Binding = 2, .Stride = 4 * sizeof(Float32)},
                        {.Binding = 3, .Stride = 2 * sizeof(Float32)}},
-        .Attributes = {{.Location = 0, .Binding = 0, .Format = RHIFormat::R32G32B32_SFLOAT},
-                       {.Location = 1, .Binding = 1, .Format = RHIFormat::R32G32B32_SFLOAT},
-                       {.Location = 2, .Binding = 2, .Format = RHIFormat::R32G32B32A32_SFLOAT},
-                       {.Location = 3, .Binding = 3, .Format = RHIFormat::R32G32_SFLOAT}},
+        .Attributes = {{.SemanticName = "POSITION", .Binding = 0, .Format = RHIFormat::R32G32B32_SFLOAT},
+                       {.SemanticName = "NORMAL", .Binding = 1, .Format = RHIFormat::R32G32B32_SFLOAT},
+                       {.SemanticName = "TANGENT", .Binding = 2, .Format = RHIFormat::R32G32B32A32_SFLOAT},
+                       {.SemanticName = "TEXCOORD", .Binding = 3, .Format = RHIFormat::R32G32_SFLOAT}},
     };
     return Request;
 }

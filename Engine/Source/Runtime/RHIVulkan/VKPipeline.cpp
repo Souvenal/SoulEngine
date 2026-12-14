@@ -23,19 +23,40 @@ import Core;
 
 namespace SoulEngine {
 
-[[nodiscard]] auto FindReflectedVertexInputByLocation(const std::vector<ShaderVertexInputAttribute>& VertexInputs,
-                                                      Uint32 Location) -> const ShaderVertexInputAttribute* {
-    for (const auto& Attr : VertexInputs) {
-        if (Attr.Location && *Attr.Location == Location)
-            return &Attr;
+/// @brief Checks the numeric conversion for a single scalar or vector shader input.
+[[nodiscard]] auto IsVertexFormatCompatible(RHIFormat Storage, const ShaderValueType& Type) -> bool {
+    if (Type.RowCount != 1 || Type.ColumnCount == 0 || Type.ColumnCount > 4)
+        return false;
+
+    // Vulkan fills missing components and discards excess components during vertex fetch.
+    switch (Storage) {
+    case RHIFormat::R32_UINT:
+        return Type.ScalarType == ShaderScalarType::Uint32;
+    case RHIFormat::R8_UNORM:
+    case RHIFormat::R8G8_UNORM:
+    case RHIFormat::R8G8B8A8_UNORM:
+    case RHIFormat::B8G8R8A8_UNORM:
+    case RHIFormat::R8G8B8A8_SRGB:
+    case RHIFormat::B8G8R8A8_SRGB:
+    case RHIFormat::R16G16B16A16_SFLOAT:
+    case RHIFormat::R32G32B32A32_SFLOAT:
+    case RHIFormat::R32G32B32_SFLOAT:
+    case RHIFormat::R32G32_SFLOAT:
+    case RHIFormat::R32_SFLOAT:
+        return Type.ScalarType == ShaderScalarType::Float32;
+    default:
+        return false;
     }
-    return nullptr;
 }
 
-[[nodiscard]] auto ValidateVertexInputLayout(const RHIGraphicsPipelineDesc& Desc) -> std::expected<void, ErrorMessage> {
-    const auto&                                ExplicitLayout   = Desc.State.VertexInputLayout;
+auto ResolveVulkanVertexInputLayout(const RHIVertexInputLayoutDesc&             Layout,
+                                    std::span<const ShaderVertexInputAttribute> Inputs)
+    -> std::expected<VulkanVertexInputLayout, ErrorMessage> {
+    VulkanVertexInputLayout Result;
+    Result.Bindings.reserve(Layout.Bindings.size());
+    Result.Attributes.reserve(Inputs.size());
     std::array<bool, kMaxVertexBufferBindings> DeclaredBindings = {};
-    for (const auto& Binding : ExplicitLayout.Bindings) {
+    for (const auto& Binding : Layout.Bindings) {
         if (Binding.Binding >= kMaxVertexBufferBindings) {
             return std::unexpected(ErrorMessage(Format("Vertex input binding {} exceeds supported binding count {}",
                                                        Binding.Binding,
@@ -46,79 +67,55 @@ namespace SoulEngine {
         if (DeclaredBindings[Binding.Binding])
             return std::unexpected(ErrorMessage(Format("Vertex input binding {} is duplicated", Binding.Binding)));
         DeclaredBindings[Binding.Binding] = true;
+        Result.Bindings.push_back(
+            {.binding   = Binding.Binding,
+             .stride    = Binding.Stride,
+             .inputRate = Binding.IsPerInstance ? vk::VertexInputRate::eInstance : vk::VertexInputRate::eVertex});
     }
 
-    for (const auto& Attr : ExplicitLayout.Attributes) {
-        if (Attr.Binding >= kMaxVertexBufferBindings || !DeclaredBindings[Attr.Binding]) {
+    // A CPU layout may also contain attributes unused by this shader variant.
+    for (const auto& Attr : Layout.Attributes) {
+        if (Attr.SemanticName.empty())
+            return std::unexpected(ErrorMessage("Vertex attribute requires a semantic name"));
+        if (Attr.Binding >= kMaxVertexBufferBindings || !DeclaredBindings[Attr.Binding])
+            return std::unexpected(ErrorMessage(Format("Vertex input {}{} references undeclared binding {}",
+                                                       Attr.SemanticName,
+                                                       Attr.SemanticIndex,
+                                                       Attr.Binding)));
+    }
+
+    for (const auto& Input : Inputs) {
+        const auto Matches = [&](const auto& Attr) {
+            return Attr.SemanticName == Input.SemanticName && Attr.SemanticIndex == Input.SemanticIndex;
+        };
+        if (Input.SemanticName.empty() || !Input.Location)
             return std::unexpected(ErrorMessage(Format(
-                "Vertex input attribute location {} references undeclared binding {}", Attr.Location, Attr.Binding)));
-        }
+                "Vertex input {}{} lacks a reflected semantic or location", Input.SemanticName, Input.SemanticIndex)));
+        const auto Attr = std::ranges::find_if(Layout.Attributes, Matches);
+        if (Attr == Layout.Attributes.end())
+            return std::unexpected(
+                ErrorMessage(Format("Missing vertex input {}{}", Input.SemanticName, Input.SemanticIndex)));
+        if (std::any_of(std::next(Attr), Layout.Attributes.end(), Matches) ||
+            std::ranges::count_if(Inputs, Matches) > 1)
+            return std::unexpected(
+                ErrorMessage(Format("Ambiguous vertex input {}{}", Input.SemanticName, Input.SemanticIndex)));
+        if (std::ranges::any_of(Result.Attributes, [&](const auto& A) { return A.location == *Input.Location; }))
+            return std::unexpected(ErrorMessage(Format(
+                "Vertex input {}{} duplicates location {}", Input.SemanticName, Input.SemanticIndex, *Input.Location)));
+        if (!IsVertexFormatCompatible(Attr->Format, Input.ValueType))
+            return std::unexpected(ErrorMessage(Format("Vertex input {}{} format {} is incompatible with {} ({}x{})",
+                                                       Input.SemanticName,
+                                                       Input.SemanticIndex,
+                                                       magic_enum::enum_name(Attr->Format),
+                                                       magic_enum::enum_name(Input.ValueType.ScalarType),
+                                                       Input.ValueType.RowCount,
+                                                       Input.ValueType.ColumnCount)));
+        Result.Attributes.push_back({.location = *Input.Location,
+                                     .binding  = Attr->Binding,
+                                     .format   = ToVkFormat(Attr->Format),
+                                     .offset   = Attr->Offset});
     }
-
-    const auto& ReflectedInputs = Desc.Program.Reflection.VertexInputs;
-    if (ReflectedInputs.empty())
-        return {};
-
-    if (ExplicitLayout.Attributes.empty()) {
-        LogWarning("Vertex shader '{}' reflects {} vertex input(s), but pipeline has no explicit vertex input layout",
-                   Desc.Program.VertexEntryPointName,
-                   ReflectedInputs.size());
-        return {};
-    }
-
-    for (const auto& Attr : ReflectedInputs) {
-        if (!Attr.Location) {
-            LogWarning("Vertex shader '{}' input '{}{}' has no reflected location; explicit layout validation skipped",
-                       Desc.Program.VertexEntryPointName,
-                       Attr.SemanticName,
-                       Attr.SemanticIndex);
-            continue;
-        }
-
-        auto It = std::find_if(
-            ExplicitLayout.Attributes.begin(),
-            ExplicitLayout.Attributes.end(),
-            [&](const RHIVertexInputAttributeDesc& DescAttr) -> bool { return DescAttr.Location == *Attr.Location; });
-        if (It == ExplicitLayout.Attributes.end()) {
-            LogWarning(
-                "Vertex shader '{}' expects input at location {}, but explicit vertex layout does not provide it",
-                Desc.Program.VertexEntryPointName,
-                *Attr.Location);
-            continue;
-        }
-
-        const auto ExpectedFormat  = ToVkVertexFormat(Attr.ValueType);
-        const auto ActualFormat    = ToVkFormat(It->Format);
-        const bool IsExpectedKnown = ExpectedFormat != vk::Format::eUndefined;
-        const bool IsActualKnown   = ActualFormat != vk::Format::eUndefined;
-        if (!IsExpectedKnown || !IsActualKnown) {
-            LogWarning("Vertex shader '{}' location {} format validation skipped: reflected format ok={}, explicit "
-                       "format ok={}",
-                       Desc.Program.VertexEntryPointName,
-                       *Attr.Location,
-                       IsExpectedKnown,
-                       IsActualKnown);
-            continue;
-        }
-
-        if (ExpectedFormat != ActualFormat) {
-            LogWarning("Vertex shader '{}' location {} expects format {}, but explicit vertex layout provides {}",
-                       Desc.Program.VertexEntryPointName,
-                       *Attr.Location,
-                       vk::to_string(ExpectedFormat),
-                       vk::to_string(ActualFormat));
-        }
-    }
-
-    for (const auto& Attr : ExplicitLayout.Attributes) {
-        if (FindReflectedVertexInputByLocation(ReflectedInputs, Attr.Location) == nullptr) {
-            LogWarning("Explicit vertex layout provides location {}, but vertex shader '{}' does not consume it",
-                       Attr.Location,
-                       Desc.Program.VertexEntryPointName);
-        }
-    }
-
-    return {};
+    return Result;
 }
 
 auto VulkanSpecializationData::GetInfo() const -> std::optional<vk::SpecializationInfo> {
@@ -253,53 +250,26 @@ auto VulkanGraphicsPipeline::Create(const VulkanResourceContext&   Context,
         },
     };
 
-    // Vertex input state The explicit CPU vertex-buffer layout is authoritative. Shader reflection is used
-    // only to warn about location/format mismatches.
-    if (auto R = ValidateVertexInputLayout(Desc); !R)
-        return std::unexpected(R.error());
-    std::vector<vk::VertexInputAttributeDescription> VertexAttributes;
-    std::vector<vk::VertexInputBindingDescription>   VertexBindings;
-    vk::PipelineVertexInputStateCreateInfo           VertexInputCI = {};
-    if (!Desc.State.VertexInputLayout.Attributes.empty()) {
-        VertexAttributes.reserve(Desc.State.VertexInputLayout.Attributes.size());
-
-        for (const auto& Attr : Desc.State.VertexInputLayout.Attributes) {
-            const auto VkFormat = ToVkFormat(Attr.Format);
-            if (VkFormat == vk::Format::eUndefined)
-                return std::unexpected(
-                    ErrorMessage(Format("Vertex input location {} has an unknown format", Attr.Location)));
-
-            // Vertex input requires device support for the format as a buffer attribute.
-            const auto Features = Context.GetPhysicalDevice().getFormatProperties(VkFormat).bufferFeatures;
-            if (!(Features & vk::FormatFeatureFlagBits::eVertexBuffer))
-                return std::unexpected(ErrorMessage(Format("Vertex input location {} uses format {}, which the device "
-                                                           "does not support for vertex buffers",
-                                                           Attr.Location,
-                                                           vk::to_string(VkFormat))));
-
-            VertexAttributes.push_back(vk::VertexInputAttributeDescription{
-                .location = Attr.Location,
-                .binding  = Attr.Binding,
-                .format   = VkFormat,
-                .offset   = Attr.Offset,
-            });
-        }
-
-        VertexBindings.reserve(Desc.State.VertexInputLayout.Bindings.size());
-        for (const auto& Binding : Desc.State.VertexInputLayout.Bindings) {
-            VertexBindings.push_back(vk::VertexInputBindingDescription{
-                .binding   = Binding.Binding,
-                .stride    = Binding.Stride,
-                .inputRate = vk::VertexInputRate::eVertex,
-            });
-        }
-        VertexInputCI = vk::PipelineVertexInputStateCreateInfo{
-            .vertexBindingDescriptionCount   = static_cast<Uint32>(VertexBindings.size()),
-            .pVertexBindingDescriptions      = VertexBindings.data(),
-            .vertexAttributeDescriptionCount = static_cast<Uint32>(VertexAttributes.size()),
-            .pVertexAttributeDescriptions    = VertexAttributes.data(),
-        };
+    // Keep the resolved arrays alive until Vulkan consumes the pipeline create info.
+    const auto& Inputs      = Desc.Program.Reflection.VertexInputs;
+    auto        VertexInput = ResolveVulkanVertexInputLayout(Desc.State.VertexInputLayout, Inputs);
+    if (!VertexInput)
+        return std::unexpected(std::move(VertexInput.error()).Append("Resolving Vulkan vertex inputs"));
+    for (std::size_t Index = 0; Index < Inputs.size(); ++Index) {
+        const auto Storage  = VertexInput->Attributes[Index].format;
+        const auto Features = Context.GetPhysicalDevice().getFormatProperties(Storage).bufferFeatures;
+        if (!(Features & vk::FormatFeatureFlagBits::eVertexBuffer))
+            return std::unexpected(ErrorMessage(Format("Vertex input {}{} uses unsupported vertex buffer format {}",
+                                                       Inputs[Index].SemanticName,
+                                                       Inputs[Index].SemanticIndex,
+                                                       vk::to_string(Storage))));
     }
+    const vk::PipelineVertexInputStateCreateInfo VertexInputCI{
+        .vertexBindingDescriptionCount   = static_cast<Uint32>(VertexInput->Bindings.size()),
+        .pVertexBindingDescriptions      = VertexInput->Bindings.data(),
+        .vertexAttributeDescriptionCount = static_cast<Uint32>(VertexInput->Attributes.size()),
+        .pVertexAttributeDescriptions    = VertexInput->Attributes.data(),
+    };
 
     // Most pipeline state is baked at creation time and cannot change, but some can be changed at draw
     // time without recreating the pipeline.

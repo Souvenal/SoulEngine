@@ -19,6 +19,17 @@ import Core;
 
 namespace SoulEngine {
 
+/// @brief Owns the resolved vertex state through native pipeline creation.
+export struct VulkanVertexInputLayout {
+    std::vector<vk::VertexInputBindingDescription>   Bindings   = {};
+    std::vector<vk::VertexInputAttributeDescription> Attributes = {};
+};
+
+/// @brief Matches CPU storage to the locations consumed by the compiled vertex shader.
+export [[nodiscard]] auto ResolveVulkanVertexInputLayout(const RHIVertexInputLayoutDesc&             Layout,
+                                                         std::span<const ShaderVertexInputAttribute> Inputs)
+    -> std::expected<VulkanVertexInputLayout, ErrorMessage>;
+
 /// @brief Owns the Vulkan specialization data through native pipeline creation.
 export struct VulkanSpecializationData {
     std::vector<vk::SpecializationMapEntry> MapEntries = {};
