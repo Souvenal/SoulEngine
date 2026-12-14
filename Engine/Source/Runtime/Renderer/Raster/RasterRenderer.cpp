@@ -13,7 +13,6 @@ import Renderer.Interface;
 import Renderer.Raster.CullingPass;
 import Renderer.Raster.DeferredLightingPass;
 import Renderer.Raster.GeometryPass;
-import Renderer.Raster.VertexInputGeometryPass;
 
 import Core;
 import EditorTypes;
@@ -340,7 +339,7 @@ auto RasterRenderer::OnDetach() -> void {
         }
 
         if (!UseVertexInput)
-            ViewGraph.AddPass<GeometryPass>({
+            ViewGraph.AddPass<VertexPullingGeometryPass>({
                 .Albedo             = Albedo,
                 .Normal             = Normal,
                 .MaterialId         = MaterialId,
