@@ -50,17 +50,18 @@ namespace SoulEngine {
 }
 
 auto ResolveVulkanVertexInputLayout(const RHIVertexInputLayoutDesc&             Layout,
-                                    std::span<const ShaderVertexInputAttribute> Inputs)
+                                    std::span<const ShaderVertexInputAttribute> Inputs,
+                                    Uint32                                      MaxVertexInputBindings)
     -> std::expected<VulkanVertexInputLayout, ErrorMessage> {
     VulkanVertexInputLayout Result;
     Result.Bindings.reserve(Layout.Bindings.size());
     Result.Attributes.reserve(Inputs.size());
-    std::array<bool, kMaxVertexBufferBindings> DeclaredBindings = {};
+    std::vector<bool> DeclaredBindings(MaxVertexInputBindings);
     for (const auto& Binding : Layout.Bindings) {
-        if (Binding.Binding >= kMaxVertexBufferBindings) {
+        if (Binding.Binding >= MaxVertexInputBindings) {
             return std::unexpected(ErrorMessage(Format("Vertex input binding {} exceeds supported binding count {}",
                                                        Binding.Binding,
-                                                       kMaxVertexBufferBindings)));
+                                                       MaxVertexInputBindings)));
         }
         if (Binding.Stride == 0)
             return std::unexpected(ErrorMessage(Format("Vertex input binding {} has zero stride", Binding.Binding)));
@@ -77,7 +78,7 @@ auto ResolveVulkanVertexInputLayout(const RHIVertexInputLayoutDesc&             
     for (const auto& Attr : Layout.Attributes) {
         if (Attr.SemanticName.empty())
             return std::unexpected(ErrorMessage("Vertex attribute requires a semantic name"));
-        if (Attr.Binding >= kMaxVertexBufferBindings || !DeclaredBindings[Attr.Binding])
+        if (Attr.Binding >= MaxVertexInputBindings || !DeclaredBindings[Attr.Binding])
             return std::unexpected(ErrorMessage(Format("Vertex input {}{} references undeclared binding {}",
                                                        Attr.SemanticName,
                                                        Attr.SemanticIndex,
@@ -252,7 +253,8 @@ auto VulkanGraphicsPipeline::Create(const VulkanResourceContext&   Context,
 
     // Keep the resolved arrays alive until Vulkan consumes the pipeline create info.
     const auto& Inputs      = Desc.Program.Reflection.VertexInputs;
-    auto        VertexInput = ResolveVulkanVertexInputLayout(Desc.State.VertexInputLayout, Inputs);
+    auto        VertexInput = ResolveVulkanVertexInputLayout(
+        Desc.State.VertexInputLayout, Inputs, VulkanCapability::Get().GetProperties().limits.maxVertexInputBindings);
     if (!VertexInput)
         return std::unexpected(std::move(VertexInput.error()).Append("Resolving Vulkan vertex inputs"));
     for (std::size_t Index = 0; Index < Inputs.size(); ++Index) {
@@ -471,8 +473,11 @@ auto VulkanGraphicsPipeline::Create(const VulkanResourceContext&   Context,
 
     Context.GetDebugUtils().SetObjectName(*VkPipeline, Name);
 
-    auto Ret            = std::make_unique<VulkanGraphicsPipeline>(String(Name), std::move(*Layout));
-    Ret->m_VkPipeline   = std::move(VkPipeline);
+    auto Ret          = std::make_unique<VulkanGraphicsPipeline>(String(Name), std::move(*Layout));
+    Ret->m_VkPipeline = std::move(VkPipeline);
+    // Draws bind a consecutive range starting at zero, including any gaps between consumed slots.
+    for (const auto& Attr : VertexInput->Attributes)
+        Ret->m_RequiredVertexBufferSlots = std::max(Ret->m_RequiredVertexBufferSlots, Attr.binding + 1U);
     Ret->m_ColorFormats = ColorRHIFormats;
     Ret->m_DepthFormat  = Desc.State.DepthFormat;
     return Ret;

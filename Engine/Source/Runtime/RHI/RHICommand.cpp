@@ -25,16 +25,13 @@ auto RHIGraphicsCommandList::DrawIndexed(std::span<const RHIBufferView> VertexBu
                                          Uint32                         IndexCount,
                                          Uint32                         InstanceCount,
                                          Uint32                         FirstInstance) -> void {
-    RHIDrawIndexedCmd Command{.Indices       = std::move(Indices),
-                              .BindingCount  = static_cast<Uint32>(VertexBuffers.size()),
-                              .IndexCount    = IndexCount,
-                              .InstanceCount = InstanceCount,
-                              .FirstInstance = FirstInstance};
-    if (VertexBuffers.size() <= Command.VertexBuffers.size())
-        std::ranges::copy(VertexBuffers, Command.VertexBuffers.begin());
-    else
-        Command.BindingCount = 0;
-    m_Commands.emplace_back(std::move(Command));
+    m_Commands.emplace_back(RHIDrawIndexedCmd{
+        .VertexBuffers = {VertexBuffers.begin(), VertexBuffers.end()},
+        .Indices       = std::move(Indices),
+        .IndexCount    = IndexCount,
+        .InstanceCount = InstanceCount,
+        .FirstInstance = FirstInstance,
+    });
 }
 
 auto RHIGraphicsCommandList::DrawIndirect(RHIRef<RHIBuffer> IndirectBuffer,

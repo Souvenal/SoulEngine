@@ -10,7 +10,7 @@ import vulkan;
 using namespace SoulEngine;
 
 TEST(VertexInputTest, VertexPullingHasNoFixedFunctionInputs) {
-    const auto Result = ResolveVulkanVertexInputLayout({}, {});
+    const auto Result = ResolveVulkanVertexInputLayout({}, {}, 16);
     ASSERT_TRUE(Result.has_value()) << Result.error().ToString();
     EXPECT_TRUE(Result->Attributes.empty());
     EXPECT_TRUE(Result->Bindings.empty());
@@ -38,7 +38,7 @@ TEST(VertexInputTest, MatchesIndexedSemanticsAcrossInterleavedAndInstanceStreams
          .Location     = 0,
          .ValueType    = {.ScalarType = ShaderScalarType::Float32, .ColumnCount = 4}},
     };
-    const auto Result = ResolveVulkanVertexInputLayout(Layout, Inputs);
+    const auto Result = ResolveVulkanVertexInputLayout(Layout, Inputs, 16);
     ASSERT_TRUE(Result.has_value()) << Result.error().ToString();
     ASSERT_EQ(Result->Bindings.size(), 2U);
     EXPECT_EQ(Result->Bindings[0].stride, 16U);
@@ -64,7 +64,7 @@ TEST(VertexInputTest, DiagnosesMissingAmbiguousAndIncompatibleInputsBySemantic) 
          .Location      = 0,
          .ValueType     = {.ScalarType = ShaderScalarType::Float32, .ColumnCount = 4}}};
     const auto ExpectError = [&](StringView Reason) -> void {
-        const auto Result = ResolveVulkanVertexInputLayout(Layout, Inputs);
+        const auto Result = ResolveVulkanVertexInputLayout(Layout, Inputs, 16);
         ASSERT_FALSE(Result.has_value());
         const auto Message = Result.error().ToString();
         EXPECT_TRUE(Message.contains("COLOR1")) << Message;
@@ -74,7 +74,7 @@ TEST(VertexInputTest, DiagnosesMissingAmbiguousAndIncompatibleInputsBySemantic) 
     Layout.Attributes.push_back({.SemanticName = "COLOR", .SemanticIndex = 1, .Format = RHIFormat::R32_UINT});
     ExpectError("incompatible");
     Inputs[0].ValueType = {.ScalarType = ShaderScalarType::Uint32};
-    EXPECT_TRUE(ResolveVulkanVertexInputLayout(Layout, Inputs).has_value());
+    EXPECT_TRUE(ResolveVulkanVertexInputLayout(Layout, Inputs, 16).has_value());
     Layout.Attributes.push_back(Layout.Attributes.front());
     ExpectError("Ambiguous");
     Layout.Attributes.pop_back();
@@ -84,4 +84,32 @@ TEST(VertexInputTest, DiagnosesMissingAmbiguousAndIncompatibleInputsBySemantic) 
     Inputs.pop_back();
     Inputs[0].Location.reset();
     ExpectError("location");
+}
+
+TEST(VertexInputTest, UsesDeviceLimitForBindingSlots) {
+    const RHIVertexInputLayoutDesc Layout{
+        .Bindings   = {{.Binding = 5, .Stride = 4}},
+        .Attributes = {{.SemanticName = "INDEX", .Binding = 5, .Format = RHIFormat::R32_UINT}}};
+    const std::vector<ShaderVertexInputAttribute> Inputs{
+        {.SemanticName = "INDEX", .Location = 0, .ValueType = {.ScalarType = ShaderScalarType::Uint32}}};
+    const auto Result = ResolveVulkanVertexInputLayout(Layout, Inputs, 6);
+    ASSERT_TRUE(Result.has_value()) << Result.error().ToString();
+    ASSERT_EQ(Result->Attributes.size(), 1U);
+    EXPECT_EQ(Result->Attributes.front().binding, 5U);
+    EXPECT_FALSE(ResolveVulkanVertexInputLayout(Layout, Inputs, 5).has_value());
+}
+
+TEST(VertexInputTest, IndexedCommandsOwnEmptyAndLongVertexBufferLists) {
+    RHIGraphicsCommandList     Commands;
+    std::vector<RHIBufferView> Views(6);
+    Views.back().Offset = 64;
+    Commands.DrawIndexed(Views, {}, 3, 1, 0);
+    Views.clear();
+    Commands.DrawIndexed({}, {}, 3, 1, 0);
+    const auto Recorded = Commands.GetCommands();
+    ASSERT_EQ(Recorded.size(), 2U);
+    const auto& Buffers = std::get<RHIDrawIndexedCmd>(Recorded[0]).VertexBuffers;
+    ASSERT_EQ(Buffers.size(), 6U);
+    EXPECT_EQ(Buffers.back().Offset, 64U);
+    EXPECT_TRUE(std::get<RHIDrawIndexedCmd>(Recorded[1]).VertexBuffers.empty());
 }

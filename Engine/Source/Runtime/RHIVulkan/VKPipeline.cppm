@@ -27,7 +27,8 @@ export struct VulkanVertexInputLayout {
 
 /// @brief Matches CPU storage to the locations consumed by the compiled vertex shader.
 export [[nodiscard]] auto ResolveVulkanVertexInputLayout(const RHIVertexInputLayoutDesc&             Layout,
-                                                         std::span<const ShaderVertexInputAttribute> Inputs)
+                                                         std::span<const ShaderVertexInputAttribute> Inputs,
+                                                         Uint32 MaxVertexInputBindings)
     -> std::expected<VulkanVertexInputLayout, ErrorMessage>;
 
 /// @brief Owns the Vulkan specialization data through native pipeline creation.
@@ -68,6 +69,11 @@ export class VulkanGraphicsPipeline final : public RHIGraphicsPipeline {
                                      const RHIGraphicsPipelineDesc& Desc)
         -> std::expected<UPtr<VulkanGraphicsPipeline>, ErrorMessage>;
 
+    /// @brief Returns the consecutive buffer span needed to cover all consumed attribute slots.
+    [[nodiscard]] auto RequiredVertexBufferSlots() const -> Uint32 {
+        return m_RequiredVertexBufferSlots;
+    }
+
     /// Return the native VkPipeline handle.
     [[nodiscard]] auto Get() const -> vk::Pipeline {
         return *m_VkPipeline;
@@ -78,6 +84,7 @@ export class VulkanGraphicsPipeline final : public RHIGraphicsPipeline {
     }
 
   private:
+    Uint32                 m_RequiredVertexBufferSlots = 0;
     VulkanPipelineLayout   m_Layout;
     vk::raii::Pipeline     m_VkPipeline   = nullptr;
     std::vector<RHIFormat> m_ColorFormats = {};

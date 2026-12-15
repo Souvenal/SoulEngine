@@ -34,12 +34,11 @@ export struct RHIDrawCmd {
 
 /// @brief Draw instances using consecutive vertex bindings and 32-bit indices relative to the vertex views.
 export struct RHIDrawIndexedCmd {
-    std::array<RHIBufferView, kMaxVertexBufferBindings> VertexBuffers = {};
-    RHIBufferView                                       Indices       = {};
-    Uint32                                              BindingCount  = 0;
-    Uint32                                              IndexCount    = 0;
-    Uint32                                              InstanceCount = 1;
-    Uint32                                              FirstInstance = 0;
+    std::vector<RHIBufferView> VertexBuffers = {};
+    RHIBufferView              Indices       = {};
+    Uint32                     IndexCount    = 0;
+    Uint32                     InstanceCount = 1;
+    Uint32                     FirstInstance = 0;
 };
 
 /// @brief Draw non-indexed primitives from GPU-written indirect commands.

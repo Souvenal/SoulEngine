@@ -42,11 +42,15 @@ export class VulkanGraphicsCmdVisitor final {
 
   private:
     /// @brief Takes ownership of the rendering scope already begun on InBuffer.
-    explicit VulkanGraphicsCmdVisitor(vk::raii::CommandBuffer& InBuffer) : m_Buf(InBuffer) {}
+    VulkanGraphicsCmdVisitor(vk::raii::CommandBuffer& InBuffer, Uint32 RequiredSlots)
+        : m_Buf(InBuffer), m_RequiredSlots(RequiredSlots) {}
 
     vk::raii::CommandBuffer&    m_Buf;
-    std::optional<ErrorMessage> m_Error       = std::nullopt;
-    bool                        m_IsRendering = true;
+    Uint32                      m_RequiredSlots = 0;
+    std::vector<vk::Buffer>     m_VertexBuffers = {};
+    std::vector<vk::DeviceSize> m_VertexOffsets = {};
+    std::optional<ErrorMessage> m_Error         = std::nullopt;
+    bool                        m_IsRendering   = true;
 };
 
 export class VulkanComputeCmdVisitor final {

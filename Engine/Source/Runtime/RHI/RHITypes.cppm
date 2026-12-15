@@ -111,8 +111,6 @@ export struct RHIVertexInputBindingDesc {
     bool operator==(const RHIVertexInputBindingDesc&) const = default;
 };
 
-export inline constexpr Uint32 kMaxVertexBufferBindings = 4;
-
 export struct RHIVertexInputLayoutDesc {
     std::vector<RHIVertexInputBindingDesc>   Bindings   = {};
     std::vector<RHIVertexInputAttributeDesc> Attributes = {};
