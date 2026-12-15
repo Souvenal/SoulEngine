@@ -36,7 +36,7 @@ export class VulkanGraphicsCmdVisitor final {
     /// @brief Replace the vertex bindings for this rendering scope.
     auto operator()(const RHIBindVertexBuffersCmd& Cmd) -> void;
 
-    /// @brief Bind an aligned UInt32 index view and retain its accessible index count.
+    /// @brief Bind an aligned UInt32 index view.
     auto operator()(const RHIBindIndexBufferCmd& Cmd) -> void;
 
     /// @brief Record a direct draw with the pipeline vertex inputs.
@@ -52,18 +52,12 @@ export class VulkanGraphicsCmdVisitor final {
     auto operator()(const RHIDrawIndexedIndirectCmd& Cmd) -> void;
 
   private:
-    /// @brief Require an index view bound in this pass before an indexed draw.
-    [[nodiscard]] auto ValidateIndexBinding() -> bool;
-
     /// @brief Takes ownership of the rendering scope already begun on InBuffer.
     explicit VulkanGraphicsCmdVisitor(vk::raii::CommandBuffer& InBuffer) : m_Buf(InBuffer) {}
 
     vk::raii::CommandBuffer&    m_Buf;
-    Uint64                      m_BoundIndexCount = 0;
-    std::vector<vk::Buffer>     m_VertexBuffers   = {};
-    std::vector<vk::DeviceSize> m_VertexOffsets   = {};
-    std::optional<ErrorMessage> m_Error           = std::nullopt;
-    bool                        m_IsRendering     = true;
+    std::optional<ErrorMessage> m_Error       = std::nullopt;
+    bool                        m_IsRendering = true;
 };
 
 export class VulkanComputeCmdVisitor final {

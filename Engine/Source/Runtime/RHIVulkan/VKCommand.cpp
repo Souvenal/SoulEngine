@@ -69,12 +69,7 @@ template <typename TPipeline>
 }
 
 VulkanGraphicsCmdVisitor::VulkanGraphicsCmdVisitor(VulkanGraphicsCmdVisitor&& Other) noexcept
-    : m_Buf(Other.m_Buf),
-      m_BoundIndexCount(Other.m_BoundIndexCount),
-      m_VertexBuffers(std::move(Other.m_VertexBuffers)),
-      m_VertexOffsets(std::move(Other.m_VertexOffsets)),
-      m_Error(std::move(Other.m_Error)),
-      m_IsRendering(std::exchange(Other.m_IsRendering, false)) {}
+    : m_Buf(Other.m_Buf), m_Error(std::move(Other.m_Error)), m_IsRendering(std::exchange(Other.m_IsRendering, false)) {}
 
 VulkanGraphicsCmdVisitor::~VulkanGraphicsCmdVisitor() {
     if (m_IsRendering)
@@ -193,20 +188,21 @@ auto VulkanGraphicsCmdVisitor::operator()(const RHIBindVertexBuffersCmd& Cmd) ->
         m_Error = ErrorMessage("Draw exceeds Vulkan maxVertexInputBindings");
         return;
     }
-    // Reuse the native binding arrays across draws in this rendering scope.
-    m_VertexBuffers.clear();
-    m_VertexOffsets.clear();
+    std::vector<vk::Buffer>     Buffers;
+    std::vector<vk::DeviceSize> Offsets;
+    Buffers.reserve(Views.size());
+    Offsets.reserve(Views.size());
     for (const auto& View : Views) {
         const auto* Vertices = ResolveDrawBuffer(View, RHIBufferUsage::Vertex);
         if (!Vertices) {
             m_Error = ErrorMessage("Draw references an invalid vertex buffer view");
             return;
         }
-        m_VertexBuffers.push_back(Vertices->GetVkBuffer());
-        m_VertexOffsets.push_back(View.Offset);
+        Buffers.push_back(Vertices->GetVkBuffer());
+        Offsets.push_back(View.Offset);
     }
-    if (!m_VertexBuffers.empty())
-        m_Buf.bindVertexBuffers(0, m_VertexBuffers, m_VertexOffsets);
+    if (!Buffers.empty())
+        m_Buf.bindVertexBuffers(0, Buffers, Offsets);
 }
 
 auto VulkanGraphicsCmdVisitor::operator()(const RHIBindIndexBufferCmd& Cmd) -> void {
@@ -221,16 +217,7 @@ auto VulkanGraphicsCmdVisitor::operator()(const RHIBindIndexBufferCmd& Cmd) -> v
         m_Error = ErrorMessage("Index view must contain at least one UInt32 index");
         return;
     }
-    m_BoundIndexCount = Bytes / sizeof(Uint32);
     m_Buf.bindIndexBuffer(Indices->GetVkBuffer(), View.Offset, vk::IndexType::eUint32);
-}
-
-auto VulkanGraphicsCmdVisitor::ValidateIndexBinding() -> bool {
-    if (!m_BoundIndexCount) {
-        m_Error = ErrorMessage("Indexed draw requires an index buffer in this pass");
-        return false;
-    }
-    return true;
 }
 
 auto VulkanGraphicsCmdVisitor::operator()(const RHIDrawCmd& Cmd) -> void {
@@ -239,13 +226,8 @@ auto VulkanGraphicsCmdVisitor::operator()(const RHIDrawCmd& Cmd) -> void {
 }
 
 auto VulkanGraphicsCmdVisitor::operator()(const RHIDrawIndexedCmd& Cmd) -> void {
-    if (!Cmd.IndexCount || !Cmd.InstanceCount || !ValidateIndexBinding())
-        return;
-    if (static_cast<Uint64>(Cmd.FirstIndex) + Cmd.IndexCount > m_BoundIndexCount) {
-        m_Error = ErrorMessage("Indexed draw exceeds its index buffer view");
-        return;
-    }
-    m_Buf.drawIndexed(Cmd.IndexCount, Cmd.InstanceCount, Cmd.FirstIndex, Cmd.VertexOffset, Cmd.FirstInstance);
+    if (Cmd.IndexCount && Cmd.InstanceCount)
+        m_Buf.drawIndexed(Cmd.IndexCount, Cmd.InstanceCount, Cmd.FirstIndex, Cmd.VertexOffset, Cmd.FirstInstance);
 }
 
 static_assert(sizeof(RHIDrawIndirectArgs) == sizeof(vk::DrawIndirectCommand));
@@ -301,8 +283,7 @@ auto VulkanGraphicsCmdVisitor::operator()(const RHIDrawIndexedIndirectCmd& Cmd) 
         m_Error = std::move(Args.error());
         return;
     }
-    if (ValidateIndexBinding())
-        m_Buf.drawIndexedIndirect(Args->first, Args->second, Cmd.DrawCount, Cmd.Stride);
+    m_Buf.drawIndexedIndirect(Args->first, Args->second, Cmd.DrawCount, Cmd.Stride);
 }
 
 auto VulkanComputeCmdVisitor::Create(VulkanComputePipeline&   Pipeline,
