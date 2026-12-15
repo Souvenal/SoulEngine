@@ -470,11 +470,8 @@ auto VulkanGraphicsPipeline::Create(const VulkanResourceContext&   Context,
 
     Context.GetDebugUtils().SetObjectName(*VkPipeline, Name);
 
-    auto Ret          = std::make_unique<VulkanGraphicsPipeline>(String(Name), std::move(*Layout));
-    Ret->m_VkPipeline = std::move(VkPipeline);
-    // Draws bind a consecutive range starting at zero, including any gaps between consumed slots.
-    for (const auto& Attr : VertexInput->Attributes)
-        Ret->m_RequiredVertexBufferSlots = std::max(Ret->m_RequiredVertexBufferSlots, Attr.binding + 1U);
+    auto Ret            = std::make_unique<VulkanGraphicsPipeline>(String(Name), std::move(*Layout));
+    Ret->m_VkPipeline   = std::move(VkPipeline);
     Ret->m_ColorFormats = ColorRHIFormats;
     Ret->m_DepthFormat  = Desc.State.DepthFormat;
     return Ret;

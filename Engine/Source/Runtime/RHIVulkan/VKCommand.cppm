@@ -52,15 +52,13 @@ export class VulkanGraphicsCmdVisitor final {
     auto operator()(const RHIDrawIndexedIndirectCmd& Cmd) -> void;
 
   private:
-    /// @brief Check the current pass bindings before issuing a draw.
-    [[nodiscard]] auto ValidateDrawBindings(bool Indexed) -> bool;
+    /// @brief Require an index view bound in this pass before an indexed draw.
+    [[nodiscard]] auto ValidateIndexBinding() -> bool;
 
     /// @brief Takes ownership of the rendering scope already begun on InBuffer.
-    VulkanGraphicsCmdVisitor(vk::raii::CommandBuffer& InBuffer, Uint32 RequiredSlots)
-        : m_Buf(InBuffer), m_RequiredSlots(RequiredSlots) {}
+    explicit VulkanGraphicsCmdVisitor(vk::raii::CommandBuffer& InBuffer) : m_Buf(InBuffer) {}
 
     vk::raii::CommandBuffer&    m_Buf;
-    Uint32                      m_RequiredSlots   = 0;
     Uint64                      m_BoundIndexCount = 0;
     std::vector<vk::Buffer>     m_VertexBuffers   = {};
     std::vector<vk::DeviceSize> m_VertexOffsets   = {};
