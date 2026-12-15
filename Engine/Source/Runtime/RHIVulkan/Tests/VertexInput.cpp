@@ -104,64 +104,62 @@ TEST(VertexInputTest, UsesDeviceLimitForBindingSlots) {
     EXPECT_FALSE(ResolveVulkanVertexInputLayout(Layout, Inputs, 5).has_value());
 }
 
-TEST(VertexInputTest, IndexedCommandsOwnEmptyAndLongVertexBufferLists) {
+TEST(VertexInputTest, BindingsOwnViewsAndCanBeReusedOrReplacedIndependently) {
     RHIGraphicsCommandList     Commands;
     std::vector<RHIBufferView> Views(6);
     Views.back().Offset = 64;
-    Commands.DrawIndexed(Views, {}, 3);
+    Commands.BindVertexBuffers(Views);
     Views.clear();
-    Commands.DrawIndexed({}, {}, 3);
+    Commands.BindIndexBuffer({.Offset = 12});
+    Commands.DrawIndexed(3);
+    Commands.DrawIndexed(6, 1, 3);
+    Commands.BindIndexBuffer({.Offset = 24});
+    Commands.DrawIndexedIndirect({.Offset = 40});
+    Commands.BindVertexBuffers({});
+    Commands.DrawIndirect({.Offset = 16});
     const auto Recorded = Commands.GetCommands();
-    ASSERT_EQ(Recorded.size(), 2U);
-    const auto& Buffers = std::get<RHIDrawIndexedCmd>(Recorded[0]).VertexBuffers;
+    ASSERT_EQ(Recorded.size(), 8U);
+    const auto& Buffers = std::get<RHIBindVertexBuffersCmd>(Recorded[0]).VertexBuffers;
     ASSERT_EQ(Buffers.size(), 6U);
     EXPECT_EQ(Buffers.back().Offset, 64U);
-    EXPECT_TRUE(std::get<RHIDrawIndexedCmd>(Recorded[1]).VertexBuffers.empty());
+    EXPECT_EQ(std::get<RHIBindIndexBufferCmd>(Recorded[1]).Indices.Offset, 12U);
+    EXPECT_EQ(std::get<RHIDrawIndexedCmd>(Recorded[2]).IndexCount, 3U);
+    EXPECT_EQ(std::get<RHIDrawIndexedCmd>(Recorded[3]).FirstIndex, 3U);
+    EXPECT_EQ(std::get<RHIBindIndexBufferCmd>(Recorded[4]).Indices.Offset, 24U);
+    EXPECT_EQ(std::get<RHIDrawIndexedIndirectCmd>(Recorded[5]).Arguments.Offset, 40U);
+    EXPECT_TRUE(std::get<RHIBindVertexBuffersCmd>(Recorded[6]).VertexBuffers.empty());
+    EXPECT_EQ(std::get<RHIDrawIndirectCmd>(Recorded[7]).Stride, 16U);
 }
 
 TEST(VertexInputTest, RecordsAllDrawFormsWithIndependentInputs) {
     RHIGraphicsCommandList Commands;
     Commands.Draw();
-    std::array Vertices{RHIBufferView{.Offset = 4}};
-    Commands.Draw(Vertices, 7, 2, 3, 5);
-    Commands.DrawIndexed({}, {.Offset = 12}, 9, 4, 6, -2, 8);
-    Vertices.front().Offset = 16;
-    Commands.DrawIndirect(Vertices, {.Offset = 32, .Range = 48}, 2, 32);
-    Vertices.front().Offset = 20;
-    Commands.DrawIndexedIndirect(Vertices, {.Offset = 24}, {.Offset = 40}, 3);
-    Commands.DrawIndexedIndirect({}, {.Offset = 8}, {});
+    Commands.Draw(7, 2, 3, 5);
+    Commands.BindIndexBuffer({.Offset = 12});
+    Commands.DrawIndexed(9, 4, 6, -2, 8);
+    Commands.DrawIndirect({.Offset = 32, .Range = 48}, 2, 32);
+    Commands.DrawIndexedIndirect({.Offset = 40}, 3);
     const auto Records = Commands.GetCommands();
     ASSERT_EQ(Records.size(), 6U);
-    const auto& Fullscreen = std::get<RHIDrawCmd>(Records[0]);
-    EXPECT_EQ(Fullscreen.VertexCount, 3U);
-    EXPECT_TRUE(Fullscreen.VertexBuffers.empty());
+    EXPECT_EQ(std::get<RHIDrawCmd>(Records[0]).VertexCount, 3U);
     const auto& Draw = std::get<RHIDrawCmd>(Records[1]);
-    ASSERT_EQ(Draw.VertexBuffers.size(), 1U);
-    EXPECT_EQ(Draw.VertexBuffers.front().Offset, 4U);
     EXPECT_EQ(Draw.VertexCount, 7U);
     EXPECT_EQ(Draw.InstanceCount, 2U);
     EXPECT_EQ(Draw.FirstVertex, 3U);
     EXPECT_EQ(Draw.FirstInstance, 5U);
-    const auto& Indexed = std::get<RHIDrawIndexedCmd>(Records[2]);
-    EXPECT_EQ(Indexed.Indices.Offset, 12U);
+    const auto& Indexed = std::get<RHIDrawIndexedCmd>(Records[3]);
     EXPECT_EQ(Indexed.IndexCount, 9U);
     EXPECT_EQ(Indexed.InstanceCount, 4U);
     EXPECT_EQ(Indexed.FirstIndex, 6U);
     EXPECT_EQ(Indexed.VertexOffset, -2);
     EXPECT_EQ(Indexed.FirstInstance, 8U);
-    const auto& Indirect = std::get<RHIDrawIndirectCmd>(Records[3]);
-    ASSERT_EQ(Indirect.VertexBuffers.size(), 1U);
-    EXPECT_EQ(Indirect.VertexBuffers.front().Offset, 16U);
+    const auto& Indirect = std::get<RHIDrawIndirectCmd>(Records[4]);
     EXPECT_EQ(Indirect.DrawCount, 2U);
     EXPECT_EQ(Indirect.Arguments.Offset, 32U);
     EXPECT_EQ(Indirect.Arguments.Range, 48U);
     EXPECT_EQ(Indirect.Stride, 32U);
-    const auto& Both = std::get<RHIDrawIndexedIndirectCmd>(Records[4]);
-    ASSERT_EQ(Both.VertexBuffers.size(), 1U);
-    EXPECT_EQ(Both.VertexBuffers.front().Offset, 20U);
-    EXPECT_EQ(Both.Indices.Offset, 24U);
+    const auto& Both = std::get<RHIDrawIndexedIndirectCmd>(Records[5]);
     EXPECT_EQ(Both.Arguments.Offset, 40U);
     EXPECT_EQ(Both.DrawCount, 3U);
     EXPECT_EQ(Both.Stride, 20U);
-    EXPECT_TRUE(std::get<RHIDrawIndexedIndirectCmd>(Records[5]).VertexBuffers.empty());
 }

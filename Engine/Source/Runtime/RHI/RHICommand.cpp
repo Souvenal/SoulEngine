@@ -16,13 +16,17 @@ auto RHIGraphicsCommandList::SetScissorRect(Int32 X, Int32 Y, Uint32 W, Uint32 H
     m_Commands.emplace_back(RHISetScissorCmd{X, Y, W, H});
 }
 
-auto RHIGraphicsCommandList::Draw(std::span<const RHIBufferView> VertexBuffers,
-                                  Uint32                         VertexCount,
-                                  Uint32                         InstanceCount,
-                                  Uint32                         FirstVertex,
-                                  Uint32                         FirstInstance) -> void {
+auto RHIGraphicsCommandList::BindVertexBuffers(std::span<const RHIBufferView> VertexBuffers) -> void {
+    m_Commands.emplace_back(RHIBindVertexBuffersCmd{.VertexBuffers = {VertexBuffers.begin(), VertexBuffers.end()}});
+}
+
+auto RHIGraphicsCommandList::BindIndexBuffer(RHIBufferView Indices) -> void {
+    m_Commands.emplace_back(RHIBindIndexBufferCmd{.Indices = std::move(Indices)});
+}
+
+auto RHIGraphicsCommandList::Draw(Uint32 VertexCount, Uint32 InstanceCount, Uint32 FirstVertex, Uint32 FirstInstance)
+    -> void {
     m_Commands.emplace_back(RHIDrawCmd{
-        .VertexBuffers = {VertexBuffers.begin(), VertexBuffers.end()},
         .VertexCount   = VertexCount,
         .InstanceCount = InstanceCount,
         .FirstVertex   = FirstVertex,
@@ -30,16 +34,9 @@ auto RHIGraphicsCommandList::Draw(std::span<const RHIBufferView> VertexBuffers,
     });
 }
 
-auto RHIGraphicsCommandList::DrawIndexed(std::span<const RHIBufferView> VertexBuffers,
-                                         RHIBufferView                  Indices,
-                                         Uint32                         IndexCount,
-                                         Uint32                         InstanceCount,
-                                         Uint32                         FirstIndex,
-                                         Int32                          VertexOffset,
-                                         Uint32                         FirstInstance) -> void {
+auto RHIGraphicsCommandList::DrawIndexed(
+    Uint32 IndexCount, Uint32 InstanceCount, Uint32 FirstIndex, Int32 VertexOffset, Uint32 FirstInstance) -> void {
     m_Commands.emplace_back(RHIDrawIndexedCmd{
-        .VertexBuffers = {VertexBuffers.begin(), VertexBuffers.end()},
-        .Indices       = std::move(Indices),
         .IndexCount    = IndexCount,
         .InstanceCount = InstanceCount,
         .FirstIndex    = FirstIndex,
@@ -48,29 +45,19 @@ auto RHIGraphicsCommandList::DrawIndexed(std::span<const RHIBufferView> VertexBu
     });
 }
 
-auto RHIGraphicsCommandList::DrawIndirect(std::span<const RHIBufferView> VertexBuffers,
-                                          RHIBufferView                  Arguments,
-                                          Uint32                         DrawCount,
-                                          Uint32                         Stride) -> void {
+auto RHIGraphicsCommandList::DrawIndirect(RHIBufferView Arguments, Uint32 DrawCount, Uint32 Stride) -> void {
     m_Commands.emplace_back(RHIDrawIndirectCmd{
-        .VertexBuffers = {VertexBuffers.begin(), VertexBuffers.end()},
-        .Arguments     = std::move(Arguments),
-        .DrawCount     = DrawCount,
-        .Stride        = Stride,
+        .Arguments = std::move(Arguments),
+        .DrawCount = DrawCount,
+        .Stride    = Stride,
     });
 }
 
-auto RHIGraphicsCommandList::DrawIndexedIndirect(std::span<const RHIBufferView> VertexBuffers,
-                                                 RHIBufferView                  Indices,
-                                                 RHIBufferView                  Arguments,
-                                                 Uint32                         DrawCount,
-                                                 Uint32                         Stride) -> void {
+auto RHIGraphicsCommandList::DrawIndexedIndirect(RHIBufferView Arguments, Uint32 DrawCount, Uint32 Stride) -> void {
     m_Commands.emplace_back(RHIDrawIndexedIndirectCmd{
-        .VertexBuffers = {VertexBuffers.begin(), VertexBuffers.end()},
-        .Indices       = std::move(Indices),
-        .Arguments     = std::move(Arguments),
-        .DrawCount     = DrawCount,
-        .Stride        = Stride,
+        .Arguments = std::move(Arguments),
+        .DrawCount = DrawCount,
+        .Stride    = Stride,
     });
 }
 

@@ -94,7 +94,7 @@ auto VertexPullingGeometryPass::Record(const Parameter& Params) -> std::expected
     Commands.SetViewport(
         0.0f, 0.0f, static_cast<Float32>(Target->GetWidth()), static_cast<Float32>(Target->GetHeight()));
     Commands.SetScissorRect(0, 0, Target->GetWidth(), Target->GetHeight());
-    Commands.DrawIndirect({}, Indirect, Params.DrawCount);
+    Commands.DrawIndirect(Indirect, Params.DrawCount);
     return Commands;
 }
 
@@ -143,13 +143,9 @@ auto VertexInputGeometryPass::Record(const Parameter& Params) -> std::expected<R
                                    Params.VertexBuffers[First + 1].ResolvedView(),
                                    Params.VertexBuffers[First + 2].ResolvedView(),
                                    Params.VertexBuffers[First + 3].ResolvedView()};
-        Commands.DrawIndexed(Vertices,
-                             Params.IndexBuffers[Group].ResolvedView(),
-                             Draw.IndexCount,
-                             Draw.InstanceCount,
-                             0,
-                             0,
-                             Draw.FirstInstance);
+        Commands.BindVertexBuffers(Vertices);
+        Commands.BindIndexBuffer(Params.IndexBuffers[Group].ResolvedView());
+        Commands.DrawIndexed(Draw.IndexCount, Draw.InstanceCount, 0, 0, Draw.FirstInstance);
     }
     return Commands;
 }

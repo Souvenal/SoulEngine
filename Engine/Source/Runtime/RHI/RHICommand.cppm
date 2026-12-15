@@ -44,41 +44,45 @@ export struct RHIDrawIndexedIndirectArgs {
     Uint32 FirstInstance = 0;
 };
 
+/// @brief Replace the pass vertex streams in binding order starting at slot zero.
+export struct RHIBindVertexBuffersCmd {
+    std::vector<RHIBufferView> VertexBuffers = {};
+};
+
+/// @brief Bind a UInt32 index view for subsequent indexed draws in this pass.
+export struct RHIBindIndexBufferCmd {
+    RHIBufferView Indices = {};
+};
+
 /// @brief Draw non-indexed primitives, with three vertices by default for fullscreen triangles.
 export struct RHIDrawCmd {
-    std::vector<RHIBufferView> VertexBuffers = {};
-    Uint32                     VertexCount   = 3;
-    Uint32                     InstanceCount = 1;
-    Uint32                     FirstVertex   = 0;
-    Uint32                     FirstInstance = 0;
+    Uint32 VertexCount   = 3;
+    Uint32 InstanceCount = 1;
+    Uint32 FirstVertex   = 0;
+    Uint32 FirstInstance = 0;
 };
 
 /// @brief Draw instances using consecutive vertex bindings and 32-bit indices relative to the vertex views.
 export struct RHIDrawIndexedCmd {
-    std::vector<RHIBufferView> VertexBuffers = {};
-    RHIBufferView              Indices       = {};
-    Uint32                     IndexCount    = 0;
-    Uint32                     InstanceCount = 1;
-    Uint32                     FirstIndex    = 0;
-    Int32                      VertexOffset  = 0;
-    Uint32                     FirstInstance = 0;
+    Uint32 IndexCount    = 0;
+    Uint32 InstanceCount = 1;
+    Uint32 FirstIndex    = 0;
+    Int32  VertexOffset  = 0;
+    Uint32 FirstInstance = 0;
 };
 
 /// @brief Draw non-indexed primitives from GPU-written indirect commands.
 export struct RHIDrawIndirectCmd {
-    std::vector<RHIBufferView> VertexBuffers = {};
-    RHIBufferView              Arguments     = {};
-    Uint32                     DrawCount     = 1;
-    Uint32                     Stride        = sizeof(RHIDrawIndirectArgs);
+    RHIBufferView Arguments = {};
+    Uint32        DrawCount = 1;
+    Uint32        Stride    = sizeof(RHIDrawIndirectArgs);
 };
 
 /// @brief Draw indexed primitives from argument records sharing the same vertex and index views.
 export struct RHIDrawIndexedIndirectCmd {
-    std::vector<RHIBufferView> VertexBuffers = {};
-    RHIBufferView              Indices       = {};
-    RHIBufferView              Arguments     = {};
-    Uint32                     DrawCount     = 1;
-    Uint32                     Stride        = sizeof(RHIDrawIndexedIndirectArgs);
+    RHIBufferView Arguments = {};
+    Uint32        DrawCount = 1;
+    Uint32        Stride    = sizeof(RHIDrawIndexedIndirectArgs);
 };
 
 /// @brief Dispatch compute workgroups.
@@ -123,6 +127,8 @@ export struct RHIBlitNormalizedCmd {
 /// @brief All command types dispatched via std::visit.
 export using RHICommand = std::variant<RHISetViewportCmd,
                                        RHISetScissorCmd,
+                                       RHIBindVertexBuffersCmd,
+                                       RHIBindIndexBufferCmd,
                                        RHIDrawCmd,
                                        RHIDrawIndexedCmd,
                                        RHIDrawIndirectCmd,
@@ -144,34 +150,31 @@ export class RHIGraphicsCommandList {
 
     auto SetScissorRect(Int32 X, Int32 Y, Uint32 W, Uint32 H) -> void;
 
+    /// @brief Copy vertex views for subsequent draws until replaced or the pass ends.
+    auto BindVertexBuffers(std::span<const RHIBufferView> VertexBuffers) -> void;
+
+    /// @brief Bind the index view independently of the current vertex streams.
+    auto BindIndexBuffer(RHIBufferView Indices) -> void;
+
     /// @brief Record a non-indexed draw, defaulting to a fullscreen triangle.
-    auto Draw(std::span<const RHIBufferView> VertexBuffers = {},
-              Uint32                         VertexCount   = 3,
-              Uint32                         InstanceCount = 1,
-              Uint32                         FirstVertex   = 0,
-              Uint32                         FirstInstance = 0) -> void;
+    auto Draw(Uint32 VertexCount = 3, Uint32 InstanceCount = 1, Uint32 FirstVertex = 0, Uint32 FirstInstance = 0)
+        -> void;
 
     /// @brief Record a direct indexed draw with CPU-supplied index and instance arguments.
-    auto DrawIndexed(std::span<const RHIBufferView> VertexBuffers,
-                     RHIBufferView                  Indices,
-                     Uint32                         IndexCount,
-                     Uint32                         InstanceCount = 1,
-                     Uint32                         FirstIndex    = 0,
-                     Int32                          VertexOffset  = 0,
-                     Uint32                         FirstInstance = 0) -> void;
+    auto DrawIndexed(Uint32 IndexCount,
+                     Uint32 InstanceCount = 1,
+                     Uint32 FirstIndex    = 0,
+                     Int32  VertexOffset  = 0,
+                     Uint32 FirstInstance = 0) -> void;
 
     /// @brief Record non-indexed draws from an argument buffer view.
-    auto DrawIndirect(std::span<const RHIBufferView> VertexBuffers,
-                      RHIBufferView                  Arguments,
-                      Uint32                         DrawCount = 1,
-                      Uint32                         Stride    = sizeof(RHIDrawIndirectArgs)) -> void;
+    auto DrawIndirect(RHIBufferView Arguments, Uint32 DrawCount = 1, Uint32 Stride = sizeof(RHIDrawIndirectArgs))
+        -> void;
 
     /// @brief Record indexed draws from an argument buffer view.
-    auto DrawIndexedIndirect(std::span<const RHIBufferView> VertexBuffers,
-                             RHIBufferView                  Indices,
-                             RHIBufferView                  Arguments,
-                             Uint32                         DrawCount = 1,
-                             Uint32                         Stride    = sizeof(RHIDrawIndexedIndirectArgs)) -> void;
+    auto DrawIndexedIndirect(RHIBufferView Arguments,
+                             Uint32        DrawCount = 1,
+                             Uint32        Stride    = sizeof(RHIDrawIndexedIndirectArgs)) -> void;
 
   private:
     std::vector<RHICommand> m_Commands = {};

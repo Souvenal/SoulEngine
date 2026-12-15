@@ -33,10 +33,16 @@ export class VulkanGraphicsCmdVisitor final {
 
     auto operator()(const RHISetScissorCmd& Cmd) -> void;
 
+    /// @brief Replace the vertex bindings for this rendering scope.
+    auto operator()(const RHIBindVertexBuffersCmd& Cmd) -> void;
+
+    /// @brief Bind an aligned UInt32 index view and retain its accessible index count.
+    auto operator()(const RHIBindIndexBufferCmd& Cmd) -> void;
+
     /// @brief Record a direct draw with the pipeline vertex inputs.
     auto operator()(const RHIDrawCmd& Cmd) -> void;
 
-    /// @brief Bind the vertex and index views and record their direct draw.
+    /// @brief Record a direct draw within the currently bound index view.
     auto operator()(const RHIDrawIndexedCmd& Cmd) -> void;
 
     /// @brief Record non-indexed draws from a validated argument range.
@@ -46,22 +52,20 @@ export class VulkanGraphicsCmdVisitor final {
     auto operator()(const RHIDrawIndexedIndirectCmd& Cmd) -> void;
 
   private:
-    /// @brief Bind the consecutive streams consumed by the active pipeline.
-    [[nodiscard]] auto BindVertexBuffers(std::span<const RHIBufferView> Views) -> bool;
-
-    /// @brief Validate the index view and any CPU-supplied index range before binding.
-    [[nodiscard]] auto BindIndexBuffer(const RHIBufferView& View, Uint32 FirstIndex, Uint32 IndexCount) -> bool;
+    /// @brief Check the current pass bindings before issuing a draw.
+    [[nodiscard]] auto ValidateDrawBindings(bool Indexed) -> bool;
 
     /// @brief Takes ownership of the rendering scope already begun on InBuffer.
     VulkanGraphicsCmdVisitor(vk::raii::CommandBuffer& InBuffer, Uint32 RequiredSlots)
         : m_Buf(InBuffer), m_RequiredSlots(RequiredSlots) {}
 
     vk::raii::CommandBuffer&    m_Buf;
-    Uint32                      m_RequiredSlots = 0;
-    std::vector<vk::Buffer>     m_VertexBuffers = {};
-    std::vector<vk::DeviceSize> m_VertexOffsets = {};
-    std::optional<ErrorMessage> m_Error         = std::nullopt;
-    bool                        m_IsRendering   = true;
+    Uint32                      m_RequiredSlots   = 0;
+    Uint64                      m_BoundIndexCount = 0;
+    std::vector<vk::Buffer>     m_VertexBuffers   = {};
+    std::vector<vk::DeviceSize> m_VertexOffsets   = {};
+    std::optional<ErrorMessage> m_Error           = std::nullopt;
+    bool                        m_IsRendering     = true;
 };
 
 export class VulkanComputeCmdVisitor final {
