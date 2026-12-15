@@ -33,14 +33,25 @@ export class VulkanGraphicsCmdVisitor final {
 
     auto operator()(const RHISetScissorCmd& Cmd) -> void;
 
+    /// @brief Record a direct draw with the pipeline vertex inputs.
     auto operator()(const RHIDrawCmd& Cmd) -> void;
 
     /// @brief Bind the vertex and index views and record their direct draw.
     auto operator()(const RHIDrawIndexedCmd& Cmd) -> void;
 
+    /// @brief Record non-indexed draws from a validated argument range.
     auto operator()(const RHIDrawIndirectCmd& Cmd) -> void;
 
+    /// @brief Record indexed draws sharing one index binding.
+    auto operator()(const RHIDrawIndexedIndirectCmd& Cmd) -> void;
+
   private:
+    /// @brief Bind the consecutive streams consumed by the active pipeline.
+    [[nodiscard]] auto BindVertexBuffers(std::span<const RHIBufferView> Views) -> bool;
+
+    /// @brief Validate the index view and any CPU-supplied index range before binding.
+    [[nodiscard]] auto BindIndexBuffer(const RHIBufferView& View, Uint32 FirstIndex, Uint32 IndexCount) -> bool;
+
     /// @brief Takes ownership of the rendering scope already begun on InBuffer.
     VulkanGraphicsCmdVisitor(vk::raii::CommandBuffer& InBuffer, Uint32 RequiredSlots)
         : m_Buf(InBuffer), m_RequiredSlots(RequiredSlots) {}

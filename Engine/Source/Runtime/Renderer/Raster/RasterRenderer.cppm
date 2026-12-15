@@ -12,18 +12,9 @@ import std;
 
 namespace SoulEngine {
 
-export struct alignas(16) RasterIndirectCommand {
-    Uint32 VertexCount   = 0;
-    Uint32 InstanceCount = 1;
-    Uint32 FirstVertex   = 0;
-    Uint32 FirstInstance = 0;
-};
-static_assert(sizeof(RasterIndirectCommand) == sizeof(Uint32) * 4);
-
 /// @brief Group the canonically sorted instance table into one indirect draw
 /// per geometry. The instance table must already be sorted by GeometryID (SceneGpuData's canonical order).
-export [[nodiscard]] auto BuildRasterIndirectCommands(const SceneGpuData& DrawData)
-    -> std::vector<RasterIndirectCommand>;
+export [[nodiscard]] auto BuildRasterIndirectCommands(const SceneGpuData& DrawData) -> std::vector<RHIDrawIndirectArgs>;
 
 /// @brief Single-material metallic-roughness forward renderer.
 export class RasterRenderer final : public IRenderer {
@@ -45,16 +36,16 @@ export class RasterRenderer final : public IRenderer {
         -> std::vector<InstanceRecord>;
 
     /// @brief Builds one view graph with the frame's shared presentation texture.
-    [[nodiscard]] auto RenderView(std::vector<RHIPassGraph>&             PassGraphs,
-                                  const RHIRef<RHITexture>&              BackBuffer,
-                                  StringView                             ViewName,
-                                  const SceneGpuData&                    DrawData,
-                                  std::span<const RasterIndirectCommand> IndirectCommands,
-                                  bool                                   UseVertexInput,
-                                  const CameraViewRecord&                View,
-                                  const GameSnapshot&                    Scene,
-                                  const EditorSnapshot&                  Editor,
-                                  const EditorViewRecord* EditorView) -> std::expected<void, ErrorMessage>;
+    [[nodiscard]] auto RenderView(std::vector<RHIPassGraph>&           PassGraphs,
+                                  const RHIRef<RHITexture>&            BackBuffer,
+                                  StringView                           ViewName,
+                                  const SceneGpuData&                  DrawData,
+                                  std::span<const RHIDrawIndirectArgs> IndirectCommands,
+                                  bool                                 UseVertexInput,
+                                  const CameraViewRecord&              View,
+                                  const GameSnapshot&                  Scene,
+                                  const EditorSnapshot&                Editor,
+                                  const EditorViewRecord*              EditorView) -> std::expected<void, ErrorMessage>;
 
     [[nodiscard]] static auto BuildFrameConstants(Float32 Time, Float32 ExposureEV100, Uint32 LightCount)
         -> RendererFrameConstants;

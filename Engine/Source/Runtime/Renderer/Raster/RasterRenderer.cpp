@@ -34,8 +34,8 @@ CVar<bool> CVarRenderRasterEnableStatsOverlay{"Render.Raster.EnableStatsOverlay"
                                               "Settings-panel test toggle; no rendering consumer yet.",
                                               CVarTiming::Runtime};
 
-[[nodiscard]] auto BuildRasterIndirectCommands(const SceneGpuData& DrawData) -> std::vector<RasterIndirectCommand> {
-    std::vector<RasterIndirectCommand> Result = {};
+[[nodiscard]] auto BuildRasterIndirectCommands(const SceneGpuData& DrawData) -> std::vector<RHIDrawIndirectArgs> {
+    std::vector<RHIDrawIndirectArgs> Result = {};
     for (Uint32 InstanceIndex = 0; InstanceIndex < DrawData.InstanceRecords.size();) {
         const auto GeometryID = DrawData.InstanceRecords[InstanceIndex].GeometryID;
         const auto GroupBegin = InstanceIndex;
@@ -45,7 +45,7 @@ CVar<bool> CVarRenderRasterEnableStatsOverlay{"Render.Raster.EnableStatsOverlay"
 
         // VertexCount is the number of vertex-shader invocations. The vertex shader uses SV_VertexID to index
         // this Geometry's index buffer, so the draw count is the Geometry IndexCount.
-        Result.emplace_back(RasterIndirectCommand{
+        Result.emplace_back(RHIDrawIndirectArgs{
             .VertexCount   = DrawData.GeometryIndexCounts[GeometryID],
             .InstanceCount = InstanceIndex - GroupBegin,
             .FirstVertex   = 0,
@@ -98,7 +98,7 @@ auto RasterRenderer::OnDetach() -> void {
     const auto DrawData      = SceneGpuData::Create(Instances, Scene.Lights, *TextureIndices, UseVertexInput);
     const bool NeedsIndirect = !UseVertexInput || (Editor.SelectedEntity && !Editor.Views.empty());
     const auto IndirectCommands =
-        NeedsIndirect ? BuildRasterIndirectCommands(DrawData) : std::vector<RasterIndirectCommand>{};
+        NeedsIndirect ? BuildRasterIndirectCommands(DrawData) : std::vector<RHIDrawIndirectArgs>{};
 
     Uint32 ViewIndex = 0;
     for (const auto& View : Scene.Views) {
@@ -159,15 +159,15 @@ auto RasterRenderer::OnDetach() -> void {
     return Result;
 }
 
-[[nodiscard]] auto RasterRenderer::RenderView(std::vector<RHIPassGraph>&             PassGraphs,
-                                              const RHIRef<RHITexture>&              BackBuffer,
-                                              StringView                             ViewName,
-                                              const SceneGpuData&                    DrawData,
-                                              std::span<const RasterIndirectCommand> IndirectCommands,
-                                              bool                                   UseVertexInput,
-                                              const CameraViewRecord&                View,
-                                              const GameSnapshot&                    Scene,
-                                              const EditorSnapshot&                  Editor,
+[[nodiscard]] auto RasterRenderer::RenderView(std::vector<RHIPassGraph>&           PassGraphs,
+                                              const RHIRef<RHITexture>&            BackBuffer,
+                                              StringView                           ViewName,
+                                              const SceneGpuData&                  DrawData,
+                                              std::span<const RHIDrawIndirectArgs> IndirectCommands,
+                                              bool                                 UseVertexInput,
+                                              const CameraViewRecord&              View,
+                                              const GameSnapshot&                  Scene,
+                                              const EditorSnapshot&                Editor,
                                               const EditorViewRecord* EditorView) -> std::expected<void, ErrorMessage> {
     // View targets are created on the graph below; the only readiness gate left is the renderer-owned
     // samplers.
@@ -281,7 +281,7 @@ auto RasterRenderer::OnDetach() -> void {
 
     if (NeedsIndirect) {
         const auto InstanceDataSize = DrawData.InstanceRecords.size() * sizeof(InstanceRecord::GpuData);
-        const auto IndirectDataSize = IndirectCommands.size() * sizeof(RasterIndirectCommand);
+        const auto IndirectDataSize = IndirectCommands.size() * sizeof(RHIDrawIndirectArgs);
 
         const auto ViewInstances = ViewGraph.CreateBuffer("ViewInstances",
                                                           RHIBufferDesc{.SizeBytes = InstanceDataSize,

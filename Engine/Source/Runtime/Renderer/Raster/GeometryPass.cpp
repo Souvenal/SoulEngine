@@ -94,7 +94,7 @@ auto VertexPullingGeometryPass::Record(const Parameter& Params) -> std::expected
     Commands.SetViewport(
         0.0f, 0.0f, static_cast<Float32>(Target->GetWidth()), static_cast<Float32>(Target->GetHeight()));
     Commands.SetScissorRect(0, 0, Target->GetWidth(), Target->GetHeight());
-    Commands.DrawIndirect(Indirect.Buffer, 0, Params.DrawCount);
+    Commands.DrawIndirect({.Arguments = Indirect, .DrawCount = Params.DrawCount});
     return Commands;
 }
 
@@ -138,16 +138,17 @@ auto VertexInputGeometryPass::Record(const Parameter& Params) -> std::expected<R
     Commands.SetScissorRect(0, 0, Target->GetWidth(), Target->GetHeight());
     for (std::size_t Group = 0; Group < Params.Draws.size(); ++Group) {
         const std::size_t First = Group * StreamCount;
-        const std::array  Vertices{Params.VertexBuffers[First].ResolvedView(),
-                                   Params.VertexBuffers[First + 1].ResolvedView(),
-                                   Params.VertexBuffers[First + 2].ResolvedView(),
-                                   Params.VertexBuffers[First + 3].ResolvedView()};
-        const auto&       Draw = Params.Draws[Group];
-        Commands.DrawIndexed(Vertices,
-                             Params.IndexBuffers[Group].ResolvedView(),
-                             Draw.IndexCount,
-                             Draw.InstanceCount,
-                             Draw.FirstInstance);
+        const auto&       Draw  = Params.Draws[Group];
+        Commands.DrawIndexed({
+            .VertexBuffers = {Params.VertexBuffers[First].ResolvedView(),
+                              Params.VertexBuffers[First + 1].ResolvedView(),
+                              Params.VertexBuffers[First + 2].ResolvedView(),
+                              Params.VertexBuffers[First + 3].ResolvedView()},
+            .Indices       = Params.IndexBuffers[Group].ResolvedView(),
+            .IndexCount    = Draw.IndexCount,
+            .InstanceCount = Draw.InstanceCount,
+            .FirstInstance = Draw.FirstInstance,
+        });
     }
     return Commands;
 }

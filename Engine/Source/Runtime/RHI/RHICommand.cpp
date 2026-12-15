@@ -16,36 +16,20 @@ auto RHIGraphicsCommandList::SetScissorRect(Int32 X, Int32 Y, Uint32 W, Uint32 H
     m_Commands.emplace_back(RHISetScissorCmd{X, Y, W, H});
 }
 
-auto RHIGraphicsCommandList::Draw() -> void {
-    m_Commands.emplace_back(RHIDrawCmd{});
+auto RHIGraphicsCommandList::Draw(RHIDrawCmd Cmd) -> void {
+    m_Commands.emplace_back(std::move(Cmd));
 }
 
-auto RHIGraphicsCommandList::DrawIndexed(std::span<const RHIBufferView> VertexBuffers,
-                                         RHIBufferView                  Indices,
-                                         Uint32                         IndexCount,
-                                         Uint32                         InstanceCount,
-                                         Uint32                         FirstInstance) -> void {
-    m_Commands.emplace_back(RHIDrawIndexedCmd{
-        .VertexBuffers = {VertexBuffers.begin(), VertexBuffers.end()},
-        .Indices       = std::move(Indices),
-        .IndexCount    = IndexCount,
-        .InstanceCount = InstanceCount,
-        .FirstInstance = FirstInstance,
-    });
+auto RHIGraphicsCommandList::DrawIndexed(RHIDrawIndexedCmd Cmd) -> void {
+    m_Commands.emplace_back(std::move(Cmd));
 }
 
-auto RHIGraphicsCommandList::DrawIndirect(RHIRef<RHIBuffer> IndirectBuffer,
-                                          Uint64            Offset,
-                                          Uint32            DrawCount,
-                                          Uint32            Stride) -> void {
-    if (IndirectBuffer.GetState() == RHIRefState::Unknown || DrawCount == 0 || Stride < sizeof(Uint32) * 4)
-        return;
-    m_Commands.emplace_back(RHIDrawIndirectCmd{
-        .IndirectBuffer = std::move(IndirectBuffer),
-        .Offset         = Offset,
-        .DrawCount      = DrawCount,
-        .Stride         = Stride,
-    });
+auto RHIGraphicsCommandList::DrawIndirect(RHIDrawIndirectCmd Cmd) -> void {
+    m_Commands.emplace_back(std::move(Cmd));
+}
+
+auto RHIGraphicsCommandList::DrawIndexedIndirect(RHIDrawIndexedIndirectCmd Cmd) -> void {
+    m_Commands.emplace_back(std::move(Cmd));
 }
 
 auto RHIComputeCommandList::Dispatch(Uint32 GroupCountX, Uint32 GroupCountY, Uint32 GroupCountZ) -> void {
