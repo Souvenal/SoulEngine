@@ -79,18 +79,13 @@ export class GeometryUploader {
 
     /// @brief Issue the outstanding upload stages for a record.
     ///
-    /// The first call queues the base buffers. NeedVertexInput fills missing tangent and texcoord streams
-    /// with defaults. NeedBLAS queues the BLAS once the base buffers are Ready. Flags and buffer refs track
-    /// completed steps so a later call can retry failures.
-    [[nodiscard]] auto Upload(GeometryRecord& Record, bool NeedBLAS, bool NeedVertexInput = false)
-        -> std::expected<void, ErrorMessage>;
+    /// The first upload supplies default tangent and texcoord streams when absent. NeedBLAS queues the
+    /// BLAS once all buffers are ready. A later call can retry a failed stage.
+    [[nodiscard]] auto Upload(GeometryRecord& Record, bool NeedBLAS) -> std::expected<void, ErrorMessage>;
 
   private:
     /// Queue vertex/index buffer creation. Failures leave the flag unset so a later frame retries.
     [[nodiscard]] static auto UploadBuffers(GeometryRecord& Record) -> std::expected<void, ErrorMessage>;
-
-    /// @brief Uploads default values for the optional streams needed by VertexInput.
-    [[nodiscard]] static auto UploadVertexInputDefaults(GeometryRecord& Record) -> std::expected<void, ErrorMessage>;
 
     /// @brief Create and materialize the geometry-owned static BLAS and enqueue its build through BuildBlas.
     ///

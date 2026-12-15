@@ -32,8 +32,7 @@ export class RasterRenderer final : public IRenderer {
   private:
     /// @brief Upload-gate the frame's instances: queue lazy uploads on first
     /// encounter, then keep only GPU-ready instances for this frame's tables.
-    [[nodiscard]] auto FilterInstances(std::span<const InstanceRecord> SourceInstances, bool UseVertexInput)
-        -> std::vector<InstanceRecord>;
+    [[nodiscard]] auto FilterInstances(std::span<const InstanceRecord> SourceInstances) -> std::vector<InstanceRecord>;
 
     /// @brief Builds one view graph with the frame's shared presentation texture.
     [[nodiscard]] auto RenderView(std::vector<RHIPassGraph>&           PassGraphs,

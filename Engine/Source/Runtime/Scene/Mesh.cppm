@@ -73,22 +73,13 @@ export struct GeometryRecord {
 
     /// @brief Whether the requested resources are usable on the GPU: every
     /// required buffer ref Ready (= allocated, device address bakable; the bytes land in the carrying frame's
-    /// frame-start upload batch); with NeedBLAS, the BLAS allocation ref Ready as well. Absent tangent or
-    /// texcoord streams do not block readiness unless VertexInput is requested. Does NOT track the deferred
+    /// frame-start upload batch); with NeedBLAS, the BLAS allocation ref Ready as well. The buffer stage
+    /// includes all four vertex streams and the index buffer. Does NOT track the deferred
     /// BLAS build (storage materializes at the frame-start AS phase).
-    [[nodiscard]] auto IsReadyOnGpu(bool NeedBLAS, bool NeedVertexInput = false) const -> bool {
-        if (!BufferUploadRequested)
-            return false;
-        const auto IsReady = [](const auto& Ref) { return Ref.TryGet() != nullptr; };
-        if (!IsReady(PositionBuffer) || !IsReady(NormalBuffer) || !IsReady(IndexBuffer))
-            return false;
-        if ((HasTangents || NeedVertexInput) && !IsReady(TangentBuffer))
-            return false;
-        if ((HasUV0 || NeedVertexInput) && !IsReady(TexCoordBuffer))
-            return false;
-        if (NeedBLAS && (!BlasRequested || !IsReady(Blas)))
-            return false;
-        return true;
+    [[nodiscard]] auto IsReadyOnGpu(bool NeedBLAS) const -> bool {
+        return IsUploadRequested(NeedBLAS) && PositionBuffer.TryGet() && NormalBuffer.TryGet() &&
+               TangentBuffer.TryGet() && TexCoordBuffer.TryGet() && IndexBuffer.TryGet() &&
+               (!NeedBLAS || Blas.TryGet());
     }
 
     /// @brief Shader ABI for the raster geometry address table.

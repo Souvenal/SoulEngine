@@ -42,15 +42,10 @@ namespace SoulEngine {
     return Result;
 }
 
-auto GeometryUploader::Upload(GeometryRecord& Record, bool NeedBLAS, bool NeedVertexInput)
-    -> std::expected<void, ErrorMessage> {
+auto GeometryUploader::Upload(GeometryRecord& Record, bool NeedBLAS) -> std::expected<void, ErrorMessage> {
     if (!Record.BufferUploadRequested)
         if (auto R = UploadBuffers(Record); !R)
             return R;
-
-    if (NeedVertexInput)
-        if (auto Result = UploadVertexInputDefaults(Record); !Result)
-            return Result;
 
     if (NeedBLAS && !Record.BlasRequested && Record.IsReadyOnGpu(false))
         if (auto R = UploadBlas(Record); !R)
@@ -108,21 +103,19 @@ auto GeometryUploader::Upload(GeometryRecord& Record, bool NeedBLAS, bool NeedVe
     if (!Normal)
         return std::unexpected(std::move(Normal.error()));
 
-    RHIRef<RHIBuffer> Tangent = nullptr;
-    if (Record.HasTangents && !Record.Tangents.empty()) {
-        auto Result = CreateAttributeBuffer(Base, "Tangent", std::as_bytes(std::span{Record.Tangents}));
-        if (!Result)
-            return std::unexpected(std::move(Result.error()));
-        Tangent = std::move(*Result);
-    }
+    // Supply one value per vertex while preserving the source attribute flags for address-table reads.
+    if (!Record.HasTangents)
+        Record.Tangents.resize(Record.Positions.size(),
+                               hlslpp::interop::float4{hlslpp::float4{1.0f, 0.0f, 0.0f, 1.0f}});
+    if (!Record.HasUV0)
+        Record.UVs.resize(Record.Positions.size(), hlslpp::interop::float2{hlslpp::float2{0.0f, 0.0f}});
 
-    RHIRef<RHIBuffer> TexCoord = nullptr;
-    if (Record.HasUV0 && !Record.UVs.empty()) {
-        auto Result = CreateAttributeBuffer(Base, "TexCoord", std::as_bytes(std::span{Record.UVs}));
-        if (!Result)
-            return std::unexpected(std::move(Result.error()));
-        TexCoord = std::move(*Result);
-    }
+    auto Tangent = CreateAttributeBuffer(Base, "Tangent", std::as_bytes(std::span{Record.Tangents}));
+    if (!Tangent)
+        return std::unexpected(std::move(Tangent.error()));
+    auto TexCoord = CreateAttributeBuffer(Base, "TexCoord", std::as_bytes(std::span{Record.UVs}));
+    if (!TexCoord)
+        return std::unexpected(std::move(TexCoord.error()));
 
     auto Index =
         CreateGeometryBuffer(Base, "Index", "index", RHIBufferUsage::Index, std::as_bytes(std::span{Record.Indices}));
@@ -131,8 +124,8 @@ auto GeometryUploader::Upload(GeometryRecord& Record, bool NeedBLAS, bool NeedVe
 
     Record.PositionBuffer        = std::move(*Position);
     Record.NormalBuffer          = std::move(*Normal);
-    Record.TangentBuffer         = std::move(Tangent);
-    Record.TexCoordBuffer        = std::move(TexCoord);
+    Record.TangentBuffer         = std::move(*Tangent);
+    Record.TexCoordBuffer        = std::move(*TexCoord);
     Record.IndexBuffer           = std::move(*Index);
     Record.VertexCount           = Record.Positions.size();
     Record.PositionStride        = sizeof(Record.Positions[0]);
@@ -146,36 +139,6 @@ auto GeometryUploader::Upload(GeometryRecord& Record, bool NeedBLAS, bool NeedVe
     Record.Tangents  = {};
     Record.UVs       = {};
     Record.Indices   = {};
-    return {};
-}
-
-[[nodiscard]] auto GeometryUploader::UploadVertexInputDefaults(GeometryRecord& Record)
-    -> std::expected<void, ErrorMessage> {
-    const bool NeedsTangent  = !Record.HasTangents && !Record.TangentBuffer;
-    const bool NeedsTexCoord = !Record.HasUV0 && !Record.TexCoordBuffer;
-    if ((NeedsTangent || NeedsTexCoord) && Record.VertexCount == 0) {
-        return std::unexpected(ErrorMessage("GeometryUploader: default attributes require a vertex count"));
-    }
-
-    const auto Base = Format("Geometry/{}", Record.Name.empty() ? String{"Unnamed"} : Record.Name);
-    if (NeedsTangent) {
-        const std::vector<hlslpp::interop::float4> Defaults(
-            Record.VertexCount, hlslpp::interop::float4{hlslpp::float4{1.0f, 0.0f, 0.0f, 1.0f}});
-        auto Result = CreateAttributeBuffer(Base, "Tangent", std::as_bytes(std::span{Defaults}));
-        if (!Result) {
-            return std::unexpected(std::move(Result.error()));
-        }
-        Record.TangentBuffer = std::move(*Result);
-    }
-    if (NeedsTexCoord) {
-        const std::vector<hlslpp::interop::float2> Defaults(Record.VertexCount,
-                                                            hlslpp::interop::float2{hlslpp::float2{0.0f, 0.0f}});
-        auto Result = CreateAttributeBuffer(Base, "TexCoord", std::as_bytes(std::span{Defaults}));
-        if (!Result) {
-            return std::unexpected(std::move(Result.error()));
-        }
-        Record.TexCoordBuffer = std::move(*Result);
-    }
     return {};
 }
 

@@ -91,7 +91,7 @@ auto RasterRenderer::OnDetach() -> void {
         return std::unexpected(ErrorMessage("Raster rendering requires a backbuffer"));
 
     const bool UseVertexInput = CVarRasterVertexInputDirect.Get();
-    const auto Instances      = FilterInstances(Scene.Instances, UseVertexInput);
+    const auto Instances      = FilterInstances(Scene.Instances);
     auto       TextureIndices = ResolveBindlessTextureIndices(Scene.Textures);
     if (!TextureIndices)
         return std::unexpected(TextureIndices.error().Append("Raster bindless texture resolution failed"));
@@ -134,7 +134,7 @@ auto RasterRenderer::OnDetach() -> void {
     return Result;
 }
 
-[[nodiscard]] auto RasterRenderer::FilterInstances(std::span<const InstanceRecord> SourceInstances, bool UseVertexInput)
+[[nodiscard]] auto RasterRenderer::FilterInstances(std::span<const InstanceRecord> SourceInstances)
     -> std::vector<InstanceRecord> {
     std::vector<InstanceRecord> Result = {};
     Result.reserve(SourceInstances.size());
@@ -145,13 +145,13 @@ auto RasterRenderer::OnDetach() -> void {
         // Lazy upload: queue buffer creation on first encounter, then gate on GPU readiness. Freshly
         // loaded geometry skips a frame or two while the RHI thread uploads it.
         auto& Geometry = *SourceInstance.Geometry;
-        if (!Geometry.IsReadyOnGpu(false, UseVertexInput)) {
-            if (auto R = m_Uploader.Upload(Geometry, false, UseVertexInput); !R) {
+        if (!Geometry.IsUploadRequested(false)) {
+            if (auto R = m_Uploader.Upload(Geometry, false); !R) {
                 LogWarning("RasterRenderer: geometry upload failed: {}", R.error().ToString());
                 continue;
             }
         }
-        if (!Geometry.IsReadyOnGpu(false, UseVertexInput))
+        if (!Geometry.IsReadyOnGpu(false))
             continue;
 
         Result.emplace_back(SourceInstance);
