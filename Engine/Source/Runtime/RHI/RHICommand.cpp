@@ -16,20 +16,62 @@ auto RHIGraphicsCommandList::SetScissorRect(Int32 X, Int32 Y, Uint32 W, Uint32 H
     m_Commands.emplace_back(RHISetScissorCmd{X, Y, W, H});
 }
 
-auto RHIGraphicsCommandList::Draw(RHIDrawCmd Cmd) -> void {
-    m_Commands.emplace_back(std::move(Cmd));
+auto RHIGraphicsCommandList::Draw(std::span<const RHIBufferView> VertexBuffers,
+                                  Uint32                         VertexCount,
+                                  Uint32                         InstanceCount,
+                                  Uint32                         FirstVertex,
+                                  Uint32                         FirstInstance) -> void {
+    m_Commands.emplace_back(RHIDrawCmd{
+        .VertexBuffers = {VertexBuffers.begin(), VertexBuffers.end()},
+        .VertexCount   = VertexCount,
+        .InstanceCount = InstanceCount,
+        .FirstVertex   = FirstVertex,
+        .FirstInstance = FirstInstance,
+    });
 }
 
-auto RHIGraphicsCommandList::DrawIndexed(RHIDrawIndexedCmd Cmd) -> void {
-    m_Commands.emplace_back(std::move(Cmd));
+auto RHIGraphicsCommandList::DrawIndexed(std::span<const RHIBufferView> VertexBuffers,
+                                         RHIBufferView                  Indices,
+                                         Uint32                         IndexCount,
+                                         Uint32                         InstanceCount,
+                                         Uint32                         FirstIndex,
+                                         Int32                          VertexOffset,
+                                         Uint32                         FirstInstance) -> void {
+    m_Commands.emplace_back(RHIDrawIndexedCmd{
+        .VertexBuffers = {VertexBuffers.begin(), VertexBuffers.end()},
+        .Indices       = std::move(Indices),
+        .IndexCount    = IndexCount,
+        .InstanceCount = InstanceCount,
+        .FirstIndex    = FirstIndex,
+        .VertexOffset  = VertexOffset,
+        .FirstInstance = FirstInstance,
+    });
 }
 
-auto RHIGraphicsCommandList::DrawIndirect(RHIDrawIndirectCmd Cmd) -> void {
-    m_Commands.emplace_back(std::move(Cmd));
+auto RHIGraphicsCommandList::DrawIndirect(std::span<const RHIBufferView> VertexBuffers,
+                                          RHIBufferView                  Arguments,
+                                          Uint32                         DrawCount,
+                                          Uint32                         Stride) -> void {
+    m_Commands.emplace_back(RHIDrawIndirectCmd{
+        .VertexBuffers = {VertexBuffers.begin(), VertexBuffers.end()},
+        .Arguments     = std::move(Arguments),
+        .DrawCount     = DrawCount,
+        .Stride        = Stride,
+    });
 }
 
-auto RHIGraphicsCommandList::DrawIndexedIndirect(RHIDrawIndexedIndirectCmd Cmd) -> void {
-    m_Commands.emplace_back(std::move(Cmd));
+auto RHIGraphicsCommandList::DrawIndexedIndirect(std::span<const RHIBufferView> VertexBuffers,
+                                                 RHIBufferView                  Indices,
+                                                 RHIBufferView                  Arguments,
+                                                 Uint32                         DrawCount,
+                                                 Uint32                         Stride) -> void {
+    m_Commands.emplace_back(RHIDrawIndexedIndirectCmd{
+        .VertexBuffers = {VertexBuffers.begin(), VertexBuffers.end()},
+        .Indices       = std::move(Indices),
+        .Arguments     = std::move(Arguments),
+        .DrawCount     = DrawCount,
+        .Stride        = Stride,
+    });
 }
 
 auto RHIComputeCommandList::Dispatch(Uint32 GroupCountX, Uint32 GroupCountY, Uint32 GroupCountZ) -> void {

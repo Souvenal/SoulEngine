@@ -108,9 +108,9 @@ TEST(VertexInputTest, IndexedCommandsOwnEmptyAndLongVertexBufferLists) {
     RHIGraphicsCommandList     Commands;
     std::vector<RHIBufferView> Views(6);
     Views.back().Offset = 64;
-    Commands.DrawIndexed({.VertexBuffers = Views, .IndexCount = 3});
+    Commands.DrawIndexed(Views, {}, 3);
     Views.clear();
-    Commands.DrawIndexed({.IndexCount = 3});
+    Commands.DrawIndexed({}, {}, 3);
     const auto Recorded = Commands.GetCommands();
     ASSERT_EQ(Recorded.size(), 2U);
     const auto& Buffers = std::get<RHIDrawIndexedCmd>(Recorded[0]).VertexBuffers;
@@ -122,19 +122,14 @@ TEST(VertexInputTest, IndexedCommandsOwnEmptyAndLongVertexBufferLists) {
 TEST(VertexInputTest, RecordsAllDrawFormsWithIndependentInputs) {
     RHIGraphicsCommandList Commands;
     Commands.Draw();
-    Commands.Draw(
-        {.VertexBuffers = {{.Offset = 4}}, .VertexCount = 7, .InstanceCount = 2, .FirstVertex = 3, .FirstInstance = 5});
-    Commands.DrawIndexed({.Indices       = {.Offset = 12},
-                          .IndexCount    = 9,
-                          .InstanceCount = 4,
-                          .FirstIndex    = 6,
-                          .VertexOffset  = -2,
-                          .FirstInstance = 8});
-    Commands.DrawIndirect(
-        {.VertexBuffers = {{.Offset = 16}}, .Arguments = {.Offset = 32, .Range = 48}, .DrawCount = 2, .Stride = 32});
-    Commands.DrawIndexedIndirect(
-        {.VertexBuffers = {{.Offset = 20}}, .Indices = {.Offset = 24}, .Arguments = {.Offset = 40}, .DrawCount = 3});
-    Commands.DrawIndexedIndirect({.Indices = {.Offset = 8}});
+    std::array Vertices{RHIBufferView{.Offset = 4}};
+    Commands.Draw(Vertices, 7, 2, 3, 5);
+    Commands.DrawIndexed({}, {.Offset = 12}, 9, 4, 6, -2, 8);
+    Vertices.front().Offset = 16;
+    Commands.DrawIndirect(Vertices, {.Offset = 32, .Range = 48}, 2, 32);
+    Vertices.front().Offset = 20;
+    Commands.DrawIndexedIndirect(Vertices, {.Offset = 24}, {.Offset = 40}, 3);
+    Commands.DrawIndexedIndirect({}, {.Offset = 8}, {});
     const auto Records = Commands.GetCommands();
     ASSERT_EQ(Records.size(), 6U);
     const auto& Fullscreen = std::get<RHIDrawCmd>(Records[0]);
@@ -148,16 +143,22 @@ TEST(VertexInputTest, RecordsAllDrawFormsWithIndependentInputs) {
     EXPECT_EQ(Draw.FirstVertex, 3U);
     EXPECT_EQ(Draw.FirstInstance, 5U);
     const auto& Indexed = std::get<RHIDrawIndexedCmd>(Records[2]);
+    EXPECT_EQ(Indexed.Indices.Offset, 12U);
+    EXPECT_EQ(Indexed.IndexCount, 9U);
+    EXPECT_EQ(Indexed.InstanceCount, 4U);
     EXPECT_EQ(Indexed.FirstIndex, 6U);
     EXPECT_EQ(Indexed.VertexOffset, -2);
     EXPECT_EQ(Indexed.FirstInstance, 8U);
     const auto& Indirect = std::get<RHIDrawIndirectCmd>(Records[3]);
     ASSERT_EQ(Indirect.VertexBuffers.size(), 1U);
+    EXPECT_EQ(Indirect.VertexBuffers.front().Offset, 16U);
+    EXPECT_EQ(Indirect.DrawCount, 2U);
     EXPECT_EQ(Indirect.Arguments.Offset, 32U);
     EXPECT_EQ(Indirect.Arguments.Range, 48U);
     EXPECT_EQ(Indirect.Stride, 32U);
     const auto& Both = std::get<RHIDrawIndexedIndirectCmd>(Records[4]);
     ASSERT_EQ(Both.VertexBuffers.size(), 1U);
+    EXPECT_EQ(Both.VertexBuffers.front().Offset, 20U);
     EXPECT_EQ(Both.Indices.Offset, 24U);
     EXPECT_EQ(Both.Arguments.Offset, 40U);
     EXPECT_EQ(Both.DrawCount, 3U);
