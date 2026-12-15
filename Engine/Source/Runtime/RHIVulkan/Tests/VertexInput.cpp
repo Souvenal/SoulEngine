@@ -18,16 +18,17 @@ TEST(VertexInputTest, VertexPullingHasNoFixedFunctionInputs) {
 
 TEST(VertexInputTest, MatchesIndexedSemanticsAcrossInterleavedAndInstanceStreams) {
     const RHIVertexInputLayoutDesc Layout{
-        .Bindings = {{.Binding = 0, .Stride = 16}, {.Binding = 1, .Stride = 12, .IsPerInstance = true}},
-        .Attributes =
+        .Bindings =
             {
-                {.SemanticName = "TEXCOORD", .Binding = 0, .Format = RHIFormat::R32G32_SFLOAT},
-                {.SemanticName = "COLOR", .Binding = 0, .Format = RHIFormat::R8G8B8A8_UNORM, .Offset = 8},
-                {.SemanticName  = "TEXCOORD",
-                 .SemanticIndex = 1,
-                 .Binding       = 1,
-                 .Format        = RHIFormat::R32G32_SFLOAT,
-                 .Offset        = 4},
+                {.Stride     = 16,
+                 .Attributes = {{.SemanticName = "TEXCOORD", .Format = RHIFormat::R32G32_SFLOAT},
+                                {.SemanticName = "COLOR", .Format = RHIFormat::R8G8B8A8_UNORM, .Offset = 8}}},
+                {.Stride        = 12,
+                 .IsPerInstance = true,
+                 .Attributes    = {{.SemanticName  = "TEXCOORD",
+                                    .SemanticIndex = 1,
+                                    .Format        = RHIFormat::R32G32_SFLOAT,
+                                    .Offset        = 4}}},
             },
     };
     constexpr ShaderValueType                     Float2{.ScalarType = ShaderScalarType::Float32, .ColumnCount = 2};
@@ -71,13 +72,17 @@ TEST(VertexInputTest, DiagnosesMissingAmbiguousAndIncompatibleInputsBySemantic) 
         EXPECT_TRUE(Message.contains(Reason)) << Message;
     };
     ExpectError("Missing");
-    Layout.Attributes.push_back({.SemanticName = "COLOR", .SemanticIndex = 1, .Format = RHIFormat::R32_UINT});
+    Layout.Bindings.front().Attributes.push_back(
+        {.SemanticName = "COLOR", .SemanticIndex = 1, .Format = RHIFormat::R32_UINT});
     ExpectError("incompatible");
     Inputs[0].ValueType = {.ScalarType = ShaderScalarType::Uint32};
     EXPECT_TRUE(ResolveVulkanVertexInputLayout(Layout, Inputs, 16).has_value());
-    Layout.Attributes.push_back(Layout.Attributes.front());
+    Layout.Bindings.front().Attributes.push_back(Layout.Bindings.front().Attributes.front());
     ExpectError("Ambiguous");
-    Layout.Attributes.pop_back();
+    Layout.Bindings.front().Attributes.pop_back();
+    Layout.Bindings.push_back(Layout.Bindings.front());
+    ExpectError("Ambiguous");
+    Layout.Bindings.pop_back();
     Inputs.push_back(Inputs.front());
     Inputs.back().Location = 1;
     ExpectError("Ambiguous");
@@ -87,9 +92,9 @@ TEST(VertexInputTest, DiagnosesMissingAmbiguousAndIncompatibleInputsBySemantic) 
 }
 
 TEST(VertexInputTest, UsesDeviceLimitForBindingSlots) {
-    const RHIVertexInputLayoutDesc Layout{
-        .Bindings   = {{.Binding = 5, .Stride = 4}},
-        .Attributes = {{.SemanticName = "INDEX", .Binding = 5, .Format = RHIFormat::R32_UINT}}};
+    RHIVertexInputLayoutDesc Layout;
+    Layout.Bindings.resize(6, {.Stride = 4});
+    Layout.Bindings.back().Attributes.push_back({.SemanticName = "INDEX", .Format = RHIFormat::R32_UINT});
     const std::vector<ShaderVertexInputAttribute> Inputs{
         {.SemanticName = "INDEX", .Location = 0, .ValueType = {.ScalarType = ShaderScalarType::Uint32}}};
     const auto Result = ResolveVulkanVertexInputLayout(Layout, Inputs, 6);

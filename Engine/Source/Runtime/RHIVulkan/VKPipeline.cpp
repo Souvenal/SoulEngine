@@ -53,38 +53,28 @@ auto ResolveVulkanVertexInputLayout(const RHIVertexInputLayoutDesc&             
                                     std::span<const ShaderVertexInputAttribute> Inputs,
                                     Uint32                                      MaxVertexInputBindings)
     -> std::expected<VulkanVertexInputLayout, ErrorMessage> {
+    if (Layout.Bindings.size() > MaxVertexInputBindings)
+        return std::unexpected(ErrorMessage(Format(
+            "Vertex layout requires {} bindings, device supports {}", Layout.Bindings.size(), MaxVertexInputBindings)));
+
     VulkanVertexInputLayout Result;
     Result.Bindings.reserve(Layout.Bindings.size());
     Result.Attributes.reserve(Inputs.size());
-    std::vector<bool> DeclaredBindings(MaxVertexInputBindings);
-    for (const auto& Binding : Layout.Bindings) {
-        if (Binding.Binding >= MaxVertexInputBindings) {
-            return std::unexpected(ErrorMessage(Format("Vertex input binding {} exceeds supported binding count {}",
-                                                       Binding.Binding,
-                                                       MaxVertexInputBindings)));
-        }
+    for (Uint32 Slot = 0; Slot < Layout.Bindings.size(); ++Slot) {
+        const auto& Binding = Layout.Bindings[Slot];
         if (Binding.Stride == 0)
-            return std::unexpected(ErrorMessage(Format("Vertex input binding {} has zero stride", Binding.Binding)));
-        if (DeclaredBindings[Binding.Binding])
-            return std::unexpected(ErrorMessage(Format("Vertex input binding {} is duplicated", Binding.Binding)));
-        DeclaredBindings[Binding.Binding] = true;
+            return std::unexpected(ErrorMessage(Format("Vertex input binding {} has zero stride", Slot)));
+        for (const auto& Attr : Binding.Attributes) {
+            if (Attr.SemanticName.empty())
+                return std::unexpected(ErrorMessage("Vertex attribute requires a semantic name"));
+        }
         Result.Bindings.push_back(
-            {.binding   = Binding.Binding,
+            {.binding   = Slot,
              .stride    = Binding.Stride,
              .inputRate = Binding.IsPerInstance ? vk::VertexInputRate::eInstance : vk::VertexInputRate::eVertex});
     }
 
-    // A CPU layout may also contain attributes unused by this shader variant.
-    for (const auto& Attr : Layout.Attributes) {
-        if (Attr.SemanticName.empty())
-            return std::unexpected(ErrorMessage("Vertex attribute requires a semantic name"));
-        if (Attr.Binding >= MaxVertexInputBindings || !DeclaredBindings[Attr.Binding])
-            return std::unexpected(ErrorMessage(Format("Vertex input {}{} references undeclared binding {}",
-                                                       Attr.SemanticName,
-                                                       Attr.SemanticIndex,
-                                                       Attr.Binding)));
-    }
-
+    // Resolve only attributes consumed by this shader, preserving reflection order for device checks.
     for (const auto& Input : Inputs) {
         const auto Matches = [&](const auto& Attr) {
             return Attr.SemanticName == Input.SemanticName && Attr.SemanticIndex == Input.SemanticIndex;
@@ -92,29 +82,36 @@ auto ResolveVulkanVertexInputLayout(const RHIVertexInputLayoutDesc&             
         if (Input.SemanticName.empty() || !Input.Location)
             return std::unexpected(ErrorMessage(Format(
                 "Vertex input {}{} lacks a reflected semantic or location", Input.SemanticName, Input.SemanticIndex)));
-        const auto Attr = std::ranges::find_if(Layout.Attributes, Matches);
-        if (Attr == Layout.Attributes.end())
+        std::optional<std::reference_wrapper<const RHIVertexInputAttributeDesc>> Match;
+        Uint32                                                                   Slot = 0;
+        for (Uint32 Index = 0; Index < Layout.Bindings.size(); ++Index) {
+            for (const auto& Attribute : Layout.Bindings[Index].Attributes) {
+                if (!Matches(Attribute))
+                    continue;
+                if (Match || std::ranges::count_if(Inputs, Matches) > 1)
+                    return std::unexpected(
+                        ErrorMessage(Format("Ambiguous vertex input {}{}", Input.SemanticName, Input.SemanticIndex)));
+                Match = std::cref(Attribute);
+                Slot  = Index;
+            }
+        }
+        if (!Match)
             return std::unexpected(
                 ErrorMessage(Format("Missing vertex input {}{}", Input.SemanticName, Input.SemanticIndex)));
-        if (std::any_of(std::next(Attr), Layout.Attributes.end(), Matches) ||
-            std::ranges::count_if(Inputs, Matches) > 1)
-            return std::unexpected(
-                ErrorMessage(Format("Ambiguous vertex input {}{}", Input.SemanticName, Input.SemanticIndex)));
+        const auto& Attr = Match->get();
         if (std::ranges::any_of(Result.Attributes, [&](const auto& A) { return A.location == *Input.Location; }))
             return std::unexpected(ErrorMessage(Format(
                 "Vertex input {}{} duplicates location {}", Input.SemanticName, Input.SemanticIndex, *Input.Location)));
-        if (!IsVertexFormatCompatible(Attr->Format, Input.ValueType))
+        if (!IsVertexFormatCompatible(Attr.Format, Input.ValueType))
             return std::unexpected(ErrorMessage(Format("Vertex input {}{} format {} is incompatible with {} ({}x{})",
                                                        Input.SemanticName,
                                                        Input.SemanticIndex,
-                                                       magic_enum::enum_name(Attr->Format),
+                                                       magic_enum::enum_name(Attr.Format),
                                                        magic_enum::enum_name(Input.ValueType.ScalarType),
                                                        Input.ValueType.RowCount,
                                                        Input.ValueType.ColumnCount)));
-        Result.Attributes.push_back({.location = *Input.Location,
-                                     .binding  = Attr->Binding,
-                                     .format   = ToVkFormat(Attr->Format),
-                                     .offset   = Attr->Offset});
+        Result.Attributes.push_back(
+            {.location = *Input.Location, .binding = Slot, .format = ToVkFormat(Attr.Format), .offset = Attr.Offset});
     }
     return Result;
 }
