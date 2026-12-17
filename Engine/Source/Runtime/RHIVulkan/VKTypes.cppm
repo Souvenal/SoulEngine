@@ -11,7 +11,6 @@ import vulkan;
 
 import Core;
 import RHI;
-import Shader;
 
 import RHIVulkan.Capability;
 
@@ -29,9 +28,6 @@ export [[nodiscard]] auto AllocateVulkanObjectId() -> VulkanObjectId;
 
 export [[nodiscard]] auto ToVkFormat(RHIFormat Fmt) -> vk::Format;
 export [[nodiscard]] auto ToRHIFormat(vk::Format Format) -> RHIFormat;
-
-/// @brief Returns the canonical format for a reflected 32-bit scalar or vector, or eUndefined.
-export [[nodiscard]] auto ToVkVertexFormat(const ShaderValueType& ValueType) -> vk::Format;
 
 /// @brief Native buffer access mask from the two declaration axes: Usage picks the mechanism,
 /// Access picks the direction.

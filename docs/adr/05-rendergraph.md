@@ -32,7 +32,7 @@ The resource layer beneath the graph had its own fragmentation: usage, lifetime,
 
 ### Declaration currency
 
-9. **Views are the graph's declaration currency.** Pass Parameter fields declare usage, access, and optional stage in the RG view type. The wiring supplies the graph resource identity and can select a texture mip range. `AddPass` collects the declarations by value and binds each view to the builder's resource table. After Compile realizes the required resources, the pass resolves its RHI views by index on demand through `ResolvedView()`.
+9. **Views are the graph's declaration currency.** Pass Parameter fields declare usage, access, and optional stage in the RG view type. The wiring supplies the graph resource identity and can select a texture mip range. `AddPass` collects declarations from individual views and elements of owned buffer view vectors, then binds each view to the builder's resource table. After Compile realizes the required resources, the pass resolves its RHI views by index on demand through `ResolvedView()`.
 
 10. **Usage is declared at creation; views are checked against it.** Creation takes the RHI descriptors including a required usage union — what the resource may be used for is the creator's explicit call. Compile checks every surviving view's role against it and fails the frame on under-declaration.
 

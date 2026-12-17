@@ -6,6 +6,7 @@ import Core;
 import RHI;
 import vulkan;
 import std;
+import magic_enum;
 
 import RHIVulkan.Types;
 import RHIVulkan.Context;
@@ -170,32 +171,119 @@ auto VulkanGraphicsCmdVisitor::operator()(const RHISetScissorCmd& Cmd) -> void {
     m_Buf.setScissor(0, {vk::Rect2D{{Cmd.X, Cmd.Y}, {Cmd.Width, Cmd.Height}}});
 }
 
+/// @brief Resolve a nonempty view of a persistent buffer created for the requested input role.
+[[nodiscard]] auto ResolveDrawBuffer(const RHIBufferView& View, RHIBufferUsage Usage) -> const VulkanBuffer* {
+    const auto* Buffer = View.Buffer.TryGet();
+    if (!Buffer || Buffer->GetLifetime() != RHILifetime::Persistent || View.Usage != Usage ||
+        !magic_enum::enum_flags_test(Buffer->GetUsage(), Usage) || View.Offset >= Buffer->GetSize() ||
+        View.Range == 0 || (View.Range != kRHIWholeBuffer && View.Range > Buffer->GetSize() - View.Offset))
+        return nullptr;
+
+    return static_cast<const VulkanBuffer*>(Buffer);
+}
+
+auto VulkanGraphicsCmdVisitor::operator()(const RHIBindVertexBuffersCmd& Cmd) -> void {
+    const auto& Views = Cmd.VertexBuffers;
+    if (Views.size() > VulkanCapability::Get().GetProperties().limits.maxVertexInputBindings) {
+        m_Error = ErrorMessage("Draw exceeds Vulkan maxVertexInputBindings");
+        return;
+    }
+    std::vector<vk::Buffer>     Buffers;
+    std::vector<vk::DeviceSize> Offsets;
+    Buffers.reserve(Views.size());
+    Offsets.reserve(Views.size());
+    for (const auto& View : Views) {
+        const auto* Vertices = ResolveDrawBuffer(View, RHIBufferUsage::Vertex);
+        if (!Vertices) {
+            m_Error = ErrorMessage("Draw references an invalid vertex buffer view");
+            return;
+        }
+        Buffers.push_back(Vertices->GetVkBuffer());
+        Offsets.push_back(View.Offset);
+    }
+    if (!Buffers.empty())
+        m_Buf.bindVertexBuffers(0, Buffers, Offsets);
+}
+
+auto VulkanGraphicsCmdVisitor::operator()(const RHIBindIndexBufferCmd& Cmd) -> void {
+    const auto& View    = Cmd.Indices;
+    const auto* Indices = ResolveDrawBuffer(View, RHIBufferUsage::Index);
+    if (!Indices || View.Offset % sizeof(Uint32) != 0) {
+        m_Error = ErrorMessage("Indexed draw requires a valid aligned index buffer view");
+        return;
+    }
+    const Uint64 Bytes = View.Range == kRHIWholeBuffer ? Indices->GetSize() - View.Offset : View.Range;
+    if (Bytes < sizeof(Uint32)) {
+        m_Error = ErrorMessage("Index view must contain at least one UInt32 index");
+        return;
+    }
+    m_Buf.bindIndexBuffer(Indices->GetVkBuffer(), View.Offset, vk::IndexType::eUint32);
+}
+
 auto VulkanGraphicsCmdVisitor::operator()(const RHIDrawCmd& Cmd) -> void {
-    m_Buf.draw(Cmd.VertexCount, 1, 0, 0);
+    if (Cmd.VertexCount && Cmd.InstanceCount)
+        m_Buf.draw(Cmd.VertexCount, Cmd.InstanceCount, Cmd.FirstVertex, Cmd.FirstInstance);
+}
+
+auto VulkanGraphicsCmdVisitor::operator()(const RHIDrawIndexedCmd& Cmd) -> void {
+    if (Cmd.IndexCount && Cmd.InstanceCount)
+        m_Buf.drawIndexed(Cmd.IndexCount, Cmd.InstanceCount, Cmd.FirstIndex, Cmd.VertexOffset, Cmd.FirstInstance);
+}
+
+static_assert(sizeof(RHIDrawIndirectArgs) == sizeof(vk::DrawIndirectCommand));
+static_assert(sizeof(RHIDrawIndexedIndirectArgs) == sizeof(vk::DrawIndexedIndirectCommand));
+
+/// @brief Resolve a logical argument view to its native buffer and allocation-relative byte offset.
+[[nodiscard]] auto ResolveIndirectArguments(const RHIBufferView& View, Uint32 Count, Uint32 Stride, Uint32 RecordSize)
+    -> std::expected<std::pair<vk::Buffer, Uint64>, ErrorMessage> {
+    const auto* Buffer = View.Buffer.TryGet();
+    if (!Buffer || View.Usage != RHIBufferUsage::Indirect ||
+        !magic_enum::enum_flags_test(Buffer->GetUsage(), RHIBufferUsage::Indirect))
+        return std::unexpected(ErrorMessage("Indirect draw requires an indirect buffer view"));
+    const auto& Capability = VulkanCapability::Get();
+    if (Count > Capability.GetProperties().limits.maxDrawIndirectCount ||
+        (Count > 1 && !Capability.GetFeatures().multiDrawIndirect))
+        return std::unexpected(ErrorMessage("Indirect draw count exceeds Vulkan device support"));
+    if (View.Offset > Buffer->GetSize() || View.Offset % 4 != 0 || Stride < RecordSize || Stride % 4 != 0)
+        return std::unexpected(ErrorMessage("Invalid indirect draw offset or stride"));
+
+    // Only the gaps between records consume stride padding.
+    const Uint64 Available = Buffer->GetSize() - View.Offset;
+    const Uint64 Range     = View.Range == kRHIWholeBuffer ? Available : View.Range;
+    if (Range > Available || Range < RecordSize || Count - 1 > (Range - RecordSize) / Stride)
+        return std::unexpected(ErrorMessage("Indirect draw range exceeds its argument view"));
+
+    const auto& Indirect = static_cast<const VulkanBuffer&>(*Buffer);
+    Uint64      Offset   = View.Offset;
+    if (Buffer->GetLifetime() == RHILifetime::Transient) {
+        const auto Prop = Indirect.GetProp<TransientBufferProp>();
+        if (!Prop)
+            return std::unexpected(ErrorMessage("Indirect draw buffer has no transient state"));
+        Offset += Prop->get().Allocation.Offset;
+    }
+    return std::pair{Indirect.GetVkBuffer(), Offset};
 }
 
 auto VulkanGraphicsCmdVisitor::operator()(const RHIDrawIndirectCmd& Cmd) -> void {
-    const auto* StorageBuffer = Cmd.IndirectBuffer.TryGet();
-    if (!StorageBuffer) {
-        m_Error = ErrorMessage("Indirect draw references an invalid transient storage buffer");
+    if (!Cmd.DrawCount)
+        return;
+    auto Args = ResolveIndirectArguments(Cmd.Arguments, Cmd.DrawCount, Cmd.Stride, sizeof(RHIDrawIndirectArgs));
+    if (!Args) {
+        m_Error = std::move(Args.error());
         return;
     }
-    const auto& Indirect = static_cast<const VulkanBuffer&>(*StorageBuffer);
-    if (Cmd.Offset > Indirect.GetSize() || Cmd.Stride < sizeof(Uint32) * 4 ||
-        Cmd.DrawCount > (Indirect.GetSize() - Cmd.Offset) / Cmd.Stride) {
-        m_Error = ErrorMessage("Indirect draw range exceeds its transient buffer");
+    m_Buf.drawIndirect(Args->first, Args->second, Cmd.DrawCount, Cmd.Stride);
+}
+
+auto VulkanGraphicsCmdVisitor::operator()(const RHIDrawIndexedIndirectCmd& Cmd) -> void {
+    if (!Cmd.DrawCount)
+        return;
+    auto Args = ResolveIndirectArguments(Cmd.Arguments, Cmd.DrawCount, Cmd.Stride, sizeof(RHIDrawIndexedIndirectArgs));
+    if (!Args) {
+        m_Error = std::move(Args.error());
         return;
     }
-    if (Cmd.DrawCount > VulkanCapability::Get().GetProperties().limits.maxDrawIndirectCount) {
-        m_Error = ErrorMessage("Indirect draw count exceeds Vulkan maxDrawIndirectCount");
-        return;
-    }
-    const auto Prop = Indirect.GetProp<TransientBufferProp>();
-    if (!Prop) {
-        m_Error = ErrorMessage("Indirect draw buffer has no transient state");
-        return;
-    }
-    m_Buf.drawIndirect(Indirect.GetVkBuffer(), Prop->get().Allocation.Offset + Cmd.Offset, Cmd.DrawCount, Cmd.Stride);
+    m_Buf.drawIndexedIndirect(Args->first, Args->second, Cmd.DrawCount, Cmd.Stride);
 }
 
 auto VulkanComputeCmdVisitor::Create(VulkanComputePipeline&   Pipeline,

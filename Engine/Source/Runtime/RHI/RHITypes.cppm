@@ -92,27 +92,27 @@ export enum class RHIFormat : Uint8 {
     B8G8R8A8_SRGB       = 15,
 };
 
+/// @brief Describes the storage of one shader semantic within a vertex buffer.
 export struct RHIVertexInputAttributeDesc {
-    Uint32    Location = 0;
-    Uint32    Binding  = 0;
-    RHIFormat Format   = RHIFormat::Unknown;
-    Uint32    Offset   = 0;
+    String    SemanticName  = {};
+    Uint32    SemanticIndex = 0;
+    RHIFormat Format        = RHIFormat::Unknown;
+    Uint32    Offset        = 0;
 
     bool operator==(const RHIVertexInputAttributeDesc&) const = default;
 };
 
+/// @brief Groups attributes that share a buffer, stride, and input rate.
 export struct RHIVertexInputBindingDesc {
-    Uint32 Binding = 0;
-    Uint32 Stride  = 0;
+    Uint32                                   Stride        = 0;
+    bool                                     IsPerInstance = false;
+    std::vector<RHIVertexInputAttributeDesc> Attributes    = {};
 
     bool operator==(const RHIVertexInputBindingDesc&) const = default;
 };
 
-export inline constexpr Uint32 kMaxVertexBufferBindings = 4;
-
 export struct RHIVertexInputLayoutDesc {
-    std::vector<RHIVertexInputBindingDesc>   Bindings   = {};
-    std::vector<RHIVertexInputAttributeDesc> Attributes = {};
+    std::vector<RHIVertexInputBindingDesc> Bindings = {}; ///< Indexed in draw vertex buffer order.
 
     bool operator==(const RHIVertexInputLayoutDesc&) const = default;
 };

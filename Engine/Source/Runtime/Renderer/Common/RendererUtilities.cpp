@@ -1,3 +1,7 @@
+module;
+
+#include <hlsl++.h>
+
 module Renderer.Common.Utilities;
 
 import Core;
@@ -50,76 +54,78 @@ auto GeometryUploader::Upload(GeometryRecord& Record, bool NeedBLAS) -> std::exp
     return {};
 }
 
+/// @brief Create a GPU geometry stream and queue its bytes in the frame upload batch.
+[[nodiscard]] auto CreateGeometryBuffer(StringView                 Base,
+                                        StringView                 BufferName,
+                                        StringView                 DiagnosticName,
+                                        RHIBufferUsage             Usage,
+                                        std::span<const std::byte> Data)
+    -> std::expected<RHIRef<RHIBuffer>, ErrorMessage> {
+    auto&      Device = RHIRenderDevice::Get();
+    const auto Upload = [&](RHIRef<RHIBuffer> Buffer) -> std::expected<RHIRef<RHIBuffer>, ErrorMessage> {
+        return Device.UploadBuffer(Buffer, Data)
+            .transform_error([DiagnosticName](const ErrorMessage& Error) {
+                return Error.Append(Format("GeometryUploader: {} buffer upload failed", DiagnosticName));
+            })
+            .transform([&Buffer] { return std::move(Buffer); });
+    };
+    return Device
+        .CreateBuffer(Format("{}/{}", Base, BufferName),
+                      RHIBufferDesc{
+                          .SizeBytes   = static_cast<Uint64>(Data.size_bytes()),
+                          .Usage       = Usage | RHIBufferUsage::Storage,
+                          .MemoryUsage = RHIMemoryUsage::GpuOnly,
+                          .Lifetime    = RHILifetime::Persistent,
+                      })
+        .transform_error([DiagnosticName](const ErrorMessage& Error) {
+            return Error.Append(Format("GeometryUploader: {} buffer creation failed", DiagnosticName));
+        })
+        .and_then(Upload);
+}
+
+/// @brief Queue a vertex attribute stream with storage usage for attribute reads.
+[[nodiscard]] auto CreateAttributeBuffer(StringView Base, StringView Name, std::span<const std::byte> Data)
+    -> std::expected<RHIRef<RHIBuffer>, ErrorMessage> {
+    return CreateGeometryBuffer(Base, Name, Name, RHIBufferUsage::Vertex, Data);
+}
+
 [[nodiscard]] auto GeometryUploader::UploadBuffers(GeometryRecord& Record) -> std::expected<void, ErrorMessage> {
     if (Record.Positions.empty() || Record.Indices.empty())
         return std::unexpected(
             ErrorMessage(Format("GeometryUploader: '{}' has no CPU geometry to upload", Record.Name)));
 
-    auto&      Device = RHIRenderDevice::Get();
-    const auto Base   = Format("Geometry/{}", Record.Name.empty() ? String{"Unnamed"} : Record.Name);
+    const auto Base = Format("Geometry/{}", Record.Name.empty() ? String{"Unnamed"} : Record.Name);
 
-    const auto CreateAndUpload =
-        [&Device, &Base](StringView                 BufferName,
-                         StringView                 DiagnosticName,
-                         RHIBufferUsage             Usage,
-                         std::span<const std::byte> Data) -> std::expected<RHIRef<RHIBuffer>, ErrorMessage> {
-        const auto Upload = [&](RHIRef<RHIBuffer> Buffer) -> std::expected<RHIRef<RHIBuffer>, ErrorMessage> {
-            return Device.UploadBuffer(Buffer, Data)
-                .transform_error([DiagnosticName](const ErrorMessage& Error) {
-                    return Error.Append(Format("GeometryUploader: {} buffer upload failed", DiagnosticName));
-                })
-                .transform([&Buffer] { return std::move(Buffer); });
-        };
-        return Device
-            .CreateBuffer(Format("{}/{}", Base, BufferName),
-                          RHIBufferDesc{
-                              .SizeBytes   = static_cast<Uint64>(Data.size_bytes()),
-                              .Usage       = Usage | RHIBufferUsage::Storage,
-                              .MemoryUsage = RHIMemoryUsage::GpuOnly,
-                              .Lifetime    = RHILifetime::Persistent,
-                          })
-            .transform_error([DiagnosticName](const ErrorMessage& Error) {
-                return Error.Append(Format("GeometryUploader: {} buffer creation failed", DiagnosticName));
-            })
-            .and_then(Upload);
-    };
-    const auto CreateAttributeBuffer =
-        [&CreateAndUpload](StringView                 Name,
-                           std::span<const std::byte> Data) -> std::expected<RHIRef<RHIBuffer>, ErrorMessage> {
-        return CreateAndUpload(Name, Name, RHIBufferUsage::Vertex, Data);
-    };
-
-    auto Position = CreateAttributeBuffer("Position", std::as_bytes(std::span{Record.Positions}));
+    auto Position = CreateAttributeBuffer(Base, "Position", std::as_bytes(std::span{Record.Positions}));
     if (!Position)
         return std::unexpected(std::move(Position.error()));
-    auto Normal = CreateAttributeBuffer("Normal", std::as_bytes(std::span{Record.Normals}));
+    auto Normal = CreateAttributeBuffer(Base, "Normal", std::as_bytes(std::span{Record.Normals}));
     if (!Normal)
         return std::unexpected(std::move(Normal.error()));
 
-    RHIRef<RHIBuffer> Tangent = nullptr;
-    if (Record.HasTangents && !Record.Tangents.empty()) {
-        auto Result = CreateAttributeBuffer("Tangent", std::as_bytes(std::span{Record.Tangents}));
-        if (!Result)
-            return std::unexpected(std::move(Result.error()));
-        Tangent = std::move(*Result);
-    }
+    // Supply one value per vertex while preserving the source attribute flags for address-table reads.
+    if (!Record.HasTangents)
+        Record.Tangents.resize(Record.Positions.size(),
+                               hlslpp::interop::float4{hlslpp::float4{1.0f, 0.0f, 0.0f, 1.0f}});
+    if (!Record.HasUV0)
+        Record.UVs.resize(Record.Positions.size(), hlslpp::interop::float2{hlslpp::float2{0.0f, 0.0f}});
 
-    RHIRef<RHIBuffer> TexCoord = nullptr;
-    if (Record.HasUV0 && !Record.UVs.empty()) {
-        auto Result = CreateAttributeBuffer("TexCoord", std::as_bytes(std::span{Record.UVs}));
-        if (!Result)
-            return std::unexpected(std::move(Result.error()));
-        TexCoord = std::move(*Result);
-    }
+    auto Tangent = CreateAttributeBuffer(Base, "Tangent", std::as_bytes(std::span{Record.Tangents}));
+    if (!Tangent)
+        return std::unexpected(std::move(Tangent.error()));
+    auto TexCoord = CreateAttributeBuffer(Base, "TexCoord", std::as_bytes(std::span{Record.UVs}));
+    if (!TexCoord)
+        return std::unexpected(std::move(TexCoord.error()));
 
-    auto Index = CreateAndUpload("Index", "index", RHIBufferUsage::Index, std::as_bytes(std::span{Record.Indices}));
+    auto Index =
+        CreateGeometryBuffer(Base, "Index", "index", RHIBufferUsage::Index, std::as_bytes(std::span{Record.Indices}));
     if (!Index)
         return std::unexpected(std::move(Index.error()));
 
     Record.PositionBuffer        = std::move(*Position);
     Record.NormalBuffer          = std::move(*Normal);
-    Record.TangentBuffer         = std::move(Tangent);
-    Record.TexCoordBuffer        = std::move(TexCoord);
+    Record.TangentBuffer         = std::move(*Tangent);
+    Record.TexCoordBuffer        = std::move(*TexCoord);
     Record.IndexBuffer           = std::move(*Index);
     Record.VertexCount           = Record.Positions.size();
     Record.PositionStride        = sizeof(Record.Positions[0]);

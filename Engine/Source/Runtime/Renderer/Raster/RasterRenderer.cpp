@@ -24,13 +24,18 @@ import std;
 
 namespace SoulEngine {
 
+CVar<bool> CVarRasterVertexInputDirect{"Render.Raster.VertexInputDirect",
+                                       false,
+                                       "Draw the main Geometry pass with vertex input and direct indexed draws.",
+                                       CVarTiming::Runtime};
+
 CVar<bool> CVarRenderRasterEnableStatsOverlay{"Render.Raster.EnableStatsOverlay",
                                               false,
                                               "Settings-panel test toggle; no rendering consumer yet.",
                                               CVarTiming::Runtime};
 
-[[nodiscard]] auto BuildRasterIndirectCommands(const SceneGpuData& DrawData) -> std::vector<RasterIndirectCommand> {
-    std::vector<RasterIndirectCommand> Result = {};
+[[nodiscard]] auto BuildRasterIndirectCommands(const SceneGpuData& DrawData) -> std::vector<RHIDrawIndirectArgs> {
+    std::vector<RHIDrawIndirectArgs> Result = {};
     for (Uint32 InstanceIndex = 0; InstanceIndex < DrawData.InstanceRecords.size();) {
         const auto GeometryID = DrawData.InstanceRecords[InstanceIndex].GeometryID;
         const auto GroupBegin = InstanceIndex;
@@ -40,7 +45,7 @@ CVar<bool> CVarRenderRasterEnableStatsOverlay{"Render.Raster.EnableStatsOverlay"
 
         // VertexCount is the number of vertex-shader invocations. The vertex shader uses SV_VertexID to index
         // this Geometry's index buffer, so the draw count is the Geometry IndexCount.
-        Result.emplace_back(RasterIndirectCommand{
+        Result.emplace_back(RHIDrawIndirectArgs{
             .VertexCount   = DrawData.GeometryIndexCounts[GeometryID],
             .InstanceCount = InstanceIndex - GroupBegin,
             .FirstVertex   = 0,
@@ -85,12 +90,15 @@ auto RasterRenderer::OnDetach() -> void {
     if (!BackBuffer)
         return std::unexpected(ErrorMessage("Raster rendering requires a backbuffer"));
 
+    const bool UseVertexInput = CVarRasterVertexInputDirect.Get();
     const auto Instances      = FilterInstances(Scene.Instances);
     auto       TextureIndices = ResolveBindlessTextureIndices(Scene.Textures);
     if (!TextureIndices)
         return std::unexpected(TextureIndices.error().Append("Raster bindless texture resolution failed"));
-    const auto DrawData         = SceneGpuData::Create(Instances, Scene.Lights, *TextureIndices);
-    const auto IndirectCommands = BuildRasterIndirectCommands(DrawData);
+    const auto DrawData      = SceneGpuData::Create(Instances, Scene.Lights, *TextureIndices, UseVertexInput);
+    const bool NeedsIndirect = !UseVertexInput || (Editor.SelectedEntity && !Editor.Views.empty());
+    const auto IndirectCommands =
+        NeedsIndirect ? BuildRasterIndirectCommands(DrawData) : std::vector<RHIDrawIndirectArgs>{};
 
     Uint32 ViewIndex = 0;
     for (const auto& View : Scene.Views) {
@@ -99,6 +107,7 @@ auto RasterRenderer::OnDetach() -> void {
                                 Format("View/Scene{}", ViewIndex++),
                                 DrawData,
                                 IndirectCommands,
+                                UseVertexInput,
                                 View,
                                 Scene,
                                 Editor,
@@ -113,6 +122,7 @@ auto RasterRenderer::OnDetach() -> void {
                                 Format("View/Editor{}", ViewIndex++),
                                 DrawData,
                                 IndirectCommands,
+                                UseVertexInput,
                                 View,
                                 Scene,
                                 Editor,
@@ -149,14 +159,15 @@ auto RasterRenderer::OnDetach() -> void {
     return Result;
 }
 
-[[nodiscard]] auto RasterRenderer::RenderView(std::vector<RHIPassGraph>&             PassGraphs,
-                                              const RHIRef<RHITexture>&              BackBuffer,
-                                              StringView                             ViewName,
-                                              const SceneGpuData&                    DrawData,
-                                              std::span<const RasterIndirectCommand> IndirectCommands,
-                                              const CameraViewRecord&                View,
-                                              const GameSnapshot&                    Scene,
-                                              const EditorSnapshot&                  Editor,
+[[nodiscard]] auto RasterRenderer::RenderView(std::vector<RHIPassGraph>&           PassGraphs,
+                                              const RHIRef<RHITexture>&            BackBuffer,
+                                              StringView                           ViewName,
+                                              const SceneGpuData&                  DrawData,
+                                              std::span<const RHIDrawIndirectArgs> IndirectCommands,
+                                              bool                                 UseVertexInput,
+                                              const CameraViewRecord&              View,
+                                              const GameSnapshot&                  Scene,
+                                              const EditorSnapshot&                Editor,
                                               const EditorViewRecord* EditorView) -> std::expected<void, ErrorMessage> {
     // View targets are created on the graph below; the only readiness gate left is the renderer-owned
     // samplers.
@@ -167,13 +178,14 @@ auto RasterRenderer::OnDetach() -> void {
 
     // Feature gates only — pipeline readiness is Compile's job (Ensure + Pending prune + Ready ref
     // stash). Do not snapshot GetState here.
-    const bool HasInstances = !DrawData.InstanceRecords.empty();
-    const bool EditorSel    = EditorView && Editor.SelectedEntity && HasInstances;
+    const bool HasInstances  = !DrawData.InstanceRecords.empty();
+    const bool EditorSel     = EditorView && Editor.SelectedEntity && HasInstances;
     // Outline follows the feature gate (not readiness). If the outline pipeline is still Pending at
     // Compile, the whole lighting -> outline -> blit chain drops (the NeverPrune blit's last-writer
     // dependency is the outline) and the frame compiles to an empty pass list — the graph's soft-degrade
     // contract.
-    const bool WantOutline  = EditorSel;
+    const bool WantOutline   = EditorSel;
+    const bool NeedsIndirect = HasInstances && (!UseVertexInput || WantOutline);
     // RenderGraph wiring
 
     RenderGraphBuilder ViewGraph{};
@@ -221,18 +233,20 @@ auto RasterRenderer::OnDetach() -> void {
     RGBuffer GeometryTable  = {};
     if (HasInstances) {
         const auto InstanceBytes = std::as_bytes(std::span{DrawData.InstanceRecords});
-        const auto GeometryBytes = std::as_bytes(std::span{DrawData.GeometryRecords});
-        const auto IndirectBytes = std::as_bytes(IndirectCommands);
         SceneInstances = ViewGraph.CreateBuffer("SceneInstances",
                                                 RHIBufferDesc{.SizeBytes = static_cast<Uint64>(InstanceBytes.size()),
                                                               .Usage     = RHIBufferUsage::Storage,
                                                               .Lifetime  = RHILifetime::Transient},
                                                 InstanceBytes);
-        GeometryTable  = ViewGraph.CreateBuffer("SceneGeometry",
-                                                RHIBufferDesc{.SizeBytes = static_cast<Uint64>(GeometryBytes.size()),
-                                                              .Usage     = RHIBufferUsage::Storage,
-                                                              .Lifetime  = RHILifetime::Transient},
-                                                GeometryBytes);
+    }
+    if (NeedsIndirect) {
+        const auto GeometryBytes = std::as_bytes(std::span{DrawData.GeometryRecords});
+        const auto IndirectBytes = std::as_bytes(IndirectCommands);
+        GeometryTable = ViewGraph.CreateBuffer("SceneGeometry",
+                                               RHIBufferDesc{.SizeBytes = static_cast<Uint64>(GeometryBytes.size()),
+                                                             .Usage     = RHIBufferUsage::Storage,
+                                                             .Lifetime  = RHILifetime::Transient},
+                                               GeometryBytes);
         SceneIndirect =
             ViewGraph.CreateBuffer("SceneIndirect",
                                    RHIBufferDesc{.SizeBytes = static_cast<Uint64>(IndirectBytes.size()),
@@ -265,9 +279,9 @@ auto RasterRenderer::OnDetach() -> void {
     RGBuffer SelectedInstances = {};
     RGBuffer SelectedIndirect  = {};
 
-    if (HasInstances) {
+    if (NeedsIndirect) {
         const auto InstanceDataSize = DrawData.InstanceRecords.size() * sizeof(InstanceRecord::GpuData);
-        const auto IndirectDataSize = IndirectCommands.size() * sizeof(RasterIndirectCommand);
+        const auto IndirectDataSize = IndirectCommands.size() * sizeof(RHIDrawIndirectArgs);
 
         const auto ViewInstances = ViewGraph.CreateBuffer("ViewInstances",
                                                           RHIBufferDesc{.SizeBytes = InstanceDataSize,
@@ -324,22 +338,55 @@ auto RasterRenderer::OnDetach() -> void {
             });
         }
 
-        ViewGraph.AddPass<GeometryPass>({
-            .Albedo             = Albedo,
-            .Normal             = Normal,
-            .MaterialId         = MaterialId,
-            .EntityId           = EntityId,
-            .Depth              = Depth,
-            .InstanceBuffer     = ViewInstances,
-            .IndirectBuffer     = ViewIndirect,
-            .GeometryBuffer     = GeometryTable,
-            .MaterialBuffer     = MaterialTable,
-            .FrameBuffer        = FrameCB,
-            .ViewBuffer         = ViewCB,
-            .LinearSampler      = SamplerLinearRef,
-            .AnisotropicSampler = SamplerAnisoRef,
-            .DrawCount          = static_cast<Uint32>(IndirectCommands.size()),
-        });
+        if (!UseVertexInput)
+            ViewGraph.AddPass<VertexPullingGeometryPass>({
+                .Albedo             = Albedo,
+                .Normal             = Normal,
+                .MaterialId         = MaterialId,
+                .EntityId           = EntityId,
+                .Depth              = Depth,
+                .InstanceBuffer     = ViewInstances,
+                .IndirectBuffer     = ViewIndirect,
+                .GeometryBuffer     = GeometryTable,
+                .MaterialBuffer     = MaterialTable,
+                .FrameBuffer        = FrameCB,
+                .ViewBuffer         = ViewCB,
+                .LinearSampler      = SamplerLinearRef,
+                .AnisotropicSampler = SamplerAnisoRef,
+                .DrawCount          = static_cast<Uint32>(IndirectCommands.size()),
+            });
+    }
+
+    if (HasInstances && UseVertexInput) {
+        VertexInputGeometryPass::Parameter Params{
+            .Albedo         = Albedo,
+            .Normal         = Normal,
+            .MaterialId     = MaterialId,
+            .EntityId       = EntityId,
+            .Depth          = Depth,
+            .InstanceBuffer = SceneInstances,
+            .MaterialBuffer = MaterialTable,
+            .FrameBuffer    = FrameCB,
+            .ViewBuffer     = ViewCB,
+            .LinearSampler  = SamplerLinearRef,
+        };
+        // The canonical instance order lets each direct draw address a contiguous group sharing one mesh.
+        for (Uint32 Instance = 0; Instance < DrawData.InstanceRecords.size();) {
+            const Uint32 Geometry = DrawData.InstanceRecords[Instance].GeometryID;
+            const Uint32 First    = Instance;
+            while (Instance < DrawData.InstanceRecords.size() &&
+                   DrawData.InstanceRecords[Instance].GeometryID == Geometry)
+                ++Instance;
+
+            const auto& Inputs = DrawData.GeometryVertexInputs[Geometry];
+            for (const auto& Buffer : Inputs.Vertices)
+                Params.VertexBuffers.emplace_back(ViewGraph.Import(Buffer));
+            Params.IndexBuffers.emplace_back(ViewGraph.Import(Inputs.Index));
+            Params.Draws.push_back({.IndexCount    = DrawData.GeometryIndexCounts[Geometry],
+                                    .InstanceCount = Instance - First,
+                                    .FirstInstance = First});
+        }
+        ViewGraph.AddPass<VertexInputGeometryPass>(std::move(Params));
     }
 
     if (Editor.IsHovering && Editor.ReadbackTarget) {

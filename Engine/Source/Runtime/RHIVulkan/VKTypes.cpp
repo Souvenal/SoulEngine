@@ -9,7 +9,6 @@ import vulkan;
 
 import Core;
 import RHI;
-import Shader;
 import std;
 
 import RHIVulkan.Capability;
@@ -65,33 +64,6 @@ auto ToRHIFormat(vk::Format Format) -> RHIFormat {
             if (ToVkFormat(Candidate) == Format)
                 return Candidate;
     return RHIFormat::Unknown;
-}
-
-auto ToVkVertexFormat(const ShaderValueType& ValueType) -> vk::Format {
-    if (ValueType.RowCount != 1 || ValueType.ColumnCount == 0 || ValueType.ColumnCount > 4)
-        return vk::Format::eUndefined;
-
-    // A scalar and its vector forms share a numeric type and differ in component count.
-    constexpr std::array FloatFormats{vk::Format::eR32Sfloat,
-                                      vk::Format::eR32G32Sfloat,
-                                      vk::Format::eR32G32B32Sfloat,
-                                      vk::Format::eR32G32B32A32Sfloat};
-    constexpr std::array IntFormats{
-        vk::Format::eR32Sint, vk::Format::eR32G32Sint, vk::Format::eR32G32B32Sint, vk::Format::eR32G32B32A32Sint};
-    constexpr std::array UintFormats{
-        vk::Format::eR32Uint, vk::Format::eR32G32Uint, vk::Format::eR32G32B32Uint, vk::Format::eR32G32B32A32Uint};
-
-    const auto Index = ValueType.ColumnCount - 1;
-    switch (ValueType.ScalarType) {
-    case ShaderScalarType::Float32:
-        return FloatFormats[Index];
-    case ShaderScalarType::Int32:
-        return IntFormats[Index];
-    case ShaderScalarType::Uint32:
-        return UintFormats[Index];
-    default:
-        return vk::Format::eUndefined;
-    }
 }
 
 auto ToVkBufferAccess(RHIBufferUsage Usage, RHIAccess Access) -> vk::AccessFlags2 {

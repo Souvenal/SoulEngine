@@ -79,11 +79,9 @@ export class GeometryUploader {
 
     /// @brief Issue the outstanding upload stages for a record.
     ///
-    /// Buffers are queued on the first call; the BLAS stage (descriptor creation + pending-build batch entry,
-    /// one step) follows once the buffers are Ready and NeedBLAS is set. Each stage checks its own flag, so a
-    /// fully-requested record is a silent no-op; failures leave the stage's flag unset for the next call to
-    /// retry.
-    auto Upload(GeometryRecord& Record, bool NeedBLAS) -> std::expected<void, ErrorMessage>;
+    /// The first upload supplies default tangent and texcoord streams when absent. NeedBLAS queues the
+    /// BLAS once all buffers are ready. A later call can retry a failed stage.
+    [[nodiscard]] auto Upload(GeometryRecord& Record, bool NeedBLAS) -> std::expected<void, ErrorMessage>;
 
   private:
     /// Queue vertex/index buffer creation. Failures leave the flag unset so a later frame retries.
@@ -98,11 +96,8 @@ export class GeometryUploader {
 /// @brief Per-frame renderer-neutral GPU table bundle built from the
 /// renderer-filtered InstanceRecord values.
 ///
-/// Holds the shared GPU-ABI tables (instances, geometries, materials, lights) plus two per-geometry parallel
-/// columns: GeometryIndexCounts (sourced from the RHI index buffer, consumed by the raster indirect-command
-/// derivation) and GeometryBlas (the geometry-owned BLAS refs, consumed by the RT TLAS derivation; null on
-/// the raster path where BLAS is never requested). Lights take no filter or upload path: the full scene light
-/// list is baked once per frame and shared by every view.
+/// Holds the GPU-ABI tables and per-geometry index counts, BLAS refs, and optional vertex input refs.
+/// The full scene light list is baked once per frame and shared by all views.
 ///
 /// Create is pure table building — upload and readiness gating are the renderer's own filter step ahead of
 /// it. Instance order is canonical: sorted by GeometryID, so the raster draw grouping and the RT TLAS slot
@@ -110,16 +105,24 @@ export class GeometryUploader {
 /// deliberately unbound here: the material is resolved through the instance record, never through the
 /// geometry.
 export struct SceneGpuData {
-    std::vector<InstanceRecord::GpuData>                     InstanceRecords     = {};
-    std::vector<GeometryRecord::GpuData>                     GeometryRecords     = {};
-    std::vector<MaterialRecord::GpuData>                     MaterialRecords     = {};
-    std::vector<LightRecord::GpuData>                        LightRecords        = {};
-    std::vector<Uint32>                                      GeometryIndexCounts = {};
-    std::vector<RHIRef<RHIBottomLevelAccelerationStructure>> GeometryBlas        = {};
+    /// @brief Owning refs for a geometry's fixed-function inputs, ordered as position, normal, tangent, UV.
+    struct VertexInputBuffers {
+        std::array<RHIRef<RHIBuffer>, 4> Vertices = {};
+        RHIRef<RHIBuffer>                Index    = nullptr;
+    };
+
+    std::vector<InstanceRecord::GpuData>                     InstanceRecords      = {};
+    std::vector<GeometryRecord::GpuData>                     GeometryRecords      = {};
+    std::vector<MaterialRecord::GpuData>                     MaterialRecords      = {};
+    std::vector<LightRecord::GpuData>                        LightRecords         = {};
+    std::vector<Uint32>                                      GeometryIndexCounts  = {};
+    std::vector<RHIRef<RHIBottomLevelAccelerationStructure>> GeometryBlas         = {};
+    std::vector<VertexInputBuffers>                          GeometryVertexInputs = {};
 
     [[nodiscard]] static auto Create(std::span<const InstanceRecord>           Instances,
                                      std::span<const LightRecord>              Lights,
-                                     const std::unordered_map<Uint64, Uint32>& TextureIndices) -> SceneGpuData {
+                                     const std::unordered_map<Uint64, Uint32>& TextureIndices,
+                                     bool IncludeVertexInputs = false) -> SceneGpuData {
         SceneGpuData                                      Result      = {};
         std::unordered_map<const GeometryRecord*, Uint32> GeometryIDs = {};
         std::unordered_map<const MaterialRecord*, Uint32> MaterialIDs = {};
@@ -142,6 +145,14 @@ export struct SceneGpuData {
                 Result.GeometryRecords.emplace_back(Geometry.BuildGpuData());
                 Result.GeometryIndexCounts.emplace_back(static_cast<Uint32>(Geometry.IndexCount));
                 Result.GeometryBlas.emplace_back(Geometry.Blas);
+                if (IncludeVertexInputs)
+                    Result.GeometryVertexInputs.push_back({
+                        .Vertices = {Geometry.PositionBuffer,
+                                     Geometry.NormalBuffer,
+                                     Geometry.TangentBuffer,
+                                     Geometry.TexCoordBuffer},
+                        .Index    = Geometry.IndexBuffer,
+                    });
             }
             Uint32 MaterialID = 0;
             if (SourceInstance.Material) {

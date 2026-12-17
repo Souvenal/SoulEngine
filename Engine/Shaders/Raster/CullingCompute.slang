@@ -2,7 +2,7 @@ module CullingCompute;
 
 import Common.All;
 
-/// @brief GPU indirect-draw command ABI matching C++ RasterIndirectCommand.
+/// @brief GPU indirect-draw command ABI matching C++ RHIDrawIndirectArgs.
 public struct RasterIndirectCommand {
     public uint vertexCount;
     public uint instanceCount;

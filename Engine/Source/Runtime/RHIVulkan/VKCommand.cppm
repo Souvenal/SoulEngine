@@ -33,9 +33,23 @@ export class VulkanGraphicsCmdVisitor final {
 
     auto operator()(const RHISetScissorCmd& Cmd) -> void;
 
+    /// @brief Replace the vertex bindings for this rendering scope.
+    auto operator()(const RHIBindVertexBuffersCmd& Cmd) -> void;
+
+    /// @brief Bind an aligned UInt32 index view.
+    auto operator()(const RHIBindIndexBufferCmd& Cmd) -> void;
+
+    /// @brief Record a direct draw with the pipeline vertex inputs.
     auto operator()(const RHIDrawCmd& Cmd) -> void;
 
+    /// @brief Record a direct draw within the currently bound index view.
+    auto operator()(const RHIDrawIndexedCmd& Cmd) -> void;
+
+    /// @brief Record non-indexed draws from a validated argument range.
     auto operator()(const RHIDrawIndirectCmd& Cmd) -> void;
+
+    /// @brief Record indexed draws sharing one index binding.
+    auto operator()(const RHIDrawIndexedIndirectCmd& Cmd) -> void;
 
   private:
     /// @brief Takes ownership of the rendering scope already begun on InBuffer.

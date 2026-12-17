@@ -113,9 +113,8 @@ template <typename TPass>
 // Aggregate walk
 
 // Hand-rolled aggregate field enumeration (no reflection): probe the aggregate's brace-acceptance arity at
-// compile time, then bind that many names with a structured binding. Fields not deriving from one of the two
-// view records (samplers, bindless arrays, CPU scalars) are passthrough — only views declare access. Cap: 16
-// fields per Parameter.
+// compile time, then bind that many names with a structured binding. Individual views and elements of owned
+// buffer view vectors declare access. The aggregate supports up to 16 fields per Parameter.
 
 struct FieldProbe {
     template <typename T>
@@ -158,6 +157,13 @@ auto VisitField(RGTextureView<U, A, S>& Field, FnT& On) -> void {
 template <RHIBufferUsage U, RHIAccess A, RHISyncStage S, typename FnT>
 auto VisitField(RGBufferView<U, A, S>& Field, FnT& On) -> void {
     On(Field);
+}
+
+/// @brief Registers each buffer view in an owned collection.
+template <RHIBufferUsage U, RHIAccess A, RHISyncStage S, typename FnT>
+auto VisitField(std::vector<RGBufferView<U, A, S>>& Views, FnT& On) -> void {
+    for (auto& View : Views)
+        On(View);
 }
 
 // Boilerplate generator for the structured-binding arities of ForEachView. Macros cannot be exported from a

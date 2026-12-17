@@ -9,7 +9,7 @@ Runtime shader rules for SoulEngine. Prefer Slang cross-platform features. Backe
 - No `cbuffer` / `tbuffer`. Use `struct` + `ParameterBlock<T>`.
 - No runtime `register(...)`, `[[vk::...]]`, `[[spirv::...]]`, `[[binding]]`, or backend layout annotation.
 - Use `: SV_Position` / `: SV_TARGET` for system-value outputs.
-- Do not use `[[vk::location(N)]]` in runtime vertex input. CPU explicit vertex layout is authority; shader reflection only warning-checks location/format.
+- Do not use `[[vk::location(N)]]` in runtime vertex input. Match CPU attributes to reflected inputs by semantic name and index. Reflection supplies locations and shader types. CPU layouts supply bindings, strides, input rates, offsets, and storage formats. Pipeline creation rejects missing or ambiguous inputs and incompatible formats.
 - Runtime entry points use `[shader("vertex")]`, `[shader("fragment")]`, `[shader("compute")]`, etc. `ShaderCache` compiles whole module and caches reflected entry points.
 - No file-scope resources (`Texture2D`, `RWStructuredBuffer<T>`, `SamplerState`, etc.) in runtime shaders. Put resources in `ParameterBlock<T>`.
 - Short one-off test shaders may violate runtime style only when testing compiler/reflection/error behavior.
