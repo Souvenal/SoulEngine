@@ -156,12 +156,38 @@ TEST(MetalDevice, UploadsFrameSnapshot) {
         auto&        Transfer =
             Packet.PassGraphs.emplace_back().Nodes.emplace_back().Payload.emplace<RHITransferPassPayload>();
         Transfer.Commands.ReadbackTexture(*Image, 0, 0, *Readback, 2, 2);
-        ASSERT_TRUE(Device.Execute(Packet));
+        auto Scaled = Device.CreateTexture("Scaled",
+                                           {.Width       = 8,
+                                            .Height      = 4,
+                                            .Format      = RHIFormat::B8G8R8A8_UNORM,
+                                            .Usage       = RHITextureUsage::TransferDst | RHITextureUsage::TransferSrc,
+                                            .MemoryUsage = RHIMemoryUsage::GpuOnly});
+        ASSERT_TRUE(Scaled);
+        auto Output = Device.CreateReadback("Scaled result", 128);
+        ASSERT_TRUE(Output);
+        const RHITextureView Source{.Texture = *Image, .Usage = RHITextureUsage::TransferSrc};
+        const RHITextureView Target{
+            .Texture = *Scaled, .Access = RHIAccess::Write, .Usage = RHITextureUsage::TransferDst};
+        Transfer.Commands.Blit(Source, Target, {.MaxX = 4, .MaxY = 4});
+        Transfer.Commands.BlitNormalized(Source, Target, {.MinX = 0.5f, .MaxX = 1, .MaxY = 1});
+        Transfer.Commands.ReadbackTexture(*Scaled, 0, 0, *Output, 8, 4);
+        Transfer.Commands.BlitNormalized(
+            Source,
+            {.Texture = Device.GetBackBuffer(), .Access = RHIAccess::Write, .Usage = RHITextureUsage::TransferDst});
+        auto Encoded = Device.Execute(Packet);
+        ASSERT_TRUE(Encoded) << Encoded.error().ToString();
         EXPECT_TRUE((*Readback)->TryRead().empty());
         auto Completion = Device.EndFrame();
         ASSERT_TRUE(Completion);
         ASSERT_TRUE(Device.WaitFinish(*Completion));
         EXPECT_EQ((*Readback)->TryRead(), Expected);
+        // Each half is a nearest-filtered 2x enlargement with RGBA converted to BGRA.
+        std::vector<std::byte> Reference;
+        for (Uint32 Y = 0; Y < 4; ++Y)
+            for (Uint32 X = 0; X < 8; ++X)
+                for (auto Channel : {2, 1, 0, 3})
+                    Reference.push_back(Expected[((Y / 2) * 2 + (X % 4) / 2) * 4 + Channel]);
+        EXPECT_EQ((*Output)->TryRead(), Reference);
     };
     ExerciseUploads();
     TaskGraph::Get().Shutdown();

@@ -13,6 +13,7 @@ import RHI;
 import WindowSystem;
 import WindowSystem.Glfw;
 import :Resources;
+import :Blit;
 import std;
 
 namespace SoulEngine {
@@ -60,6 +61,8 @@ struct MetalRenderDevice::NativeState {
     NS::SharedPtr<MTL::CommandBuffer> Command;
 
     std::vector<std::function<void(MTL::BlitCommandEncoder&)>> Uploads;
+
+    MetalBlitPipelines BlitPipelines;
 
     // Render can wait on a slot concurrently with RHI publishing its next submission.
     std::mutex                                     Mutex;
@@ -251,14 +254,29 @@ auto MetalRenderDevice::Execute(RenderResult& Result) -> std::expected<void, Err
         for (const auto& Node : Graph.Nodes) {
             if (const auto* Transfer = std::get_if<RHITransferPassPayload>(&Node.Payload)) {
                 for (const auto& Command : Transfer->Commands.GetCommands()) {
-                    const auto* Copy = std::get_if<RHIReadbackTextureCmd>(&Command);
-                    if (!Copy || !Copy->Source || !Copy->Target)
-                        return std::unexpected(ErrorMessage("Invalid or unsupported Metal transfer command"));
-                    if (auto* Source = Resolve(Copy->Source)) {
-                        auto& Readback = static_cast<MetalReadback&>(*Copy->Target);
-                        if (auto R = Readback.Encode(m_State->Command.get(), Source, *Copy); !R)
-                            return R;
-                    }
+                    const auto Encode = [&]<typename T>(const T& Op) -> std::expected<void, ErrorMessage> {
+                        if constexpr (std::same_as<T, RHIReadbackTextureCmd> || std::same_as<T, RHIBlitCmd> ||
+                                      std::same_as<T, RHIBlitNormalizedCmd>) {
+                            if (!Op.Source || !Op.Target)
+                                return std::unexpected(ErrorMessage("Metal transfer resources must be ready"));
+                            if constexpr (std::same_as<T, RHIReadbackTextureCmd>) {
+                                if (auto* Source = Resolve(Op.Source))
+                                    return static_cast<MetalReadback&>(*Op.Target)
+                                        .Encode(m_State->Command.get(), Source, Op);
+                            } else {
+                                auto* Source = Resolve(Op.Source.Texture);
+                                auto* Target = Resolve(Op.Target.Texture);
+                                if (Source && Target)
+                                    return EncodeMetalBlit(
+                                        *m_State->Command.get(), m_State->BlitPipelines, *Source, *Target, Op);
+                            }
+                            return {};
+                        } else {
+                            return std::unexpected(ErrorMessage("Invalid Metal transfer command"));
+                        }
+                    };
+                    if (auto R = std::visit(Encode, Command); !R)
+                        return std::unexpected(R.error().Append(Node.Name));
                 }
                 continue;
             }
