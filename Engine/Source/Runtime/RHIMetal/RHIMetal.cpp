@@ -1,6 +1,12 @@
 module;
 
 #include "MetalWindow.h"
+#include "MetalImGui.h"
+#include <imgui.h>
+#include <imgui_impl_glfw.h>
+#define IMGUI_IMPL_METAL_CPP
+#include <imgui_impl_metal.h>
+#include <imgui_threaded_rendering.h>
 #include <Metal/Metal.hpp>
 #include <QuartzCore/QuartzCore.hpp>
 #include <entt/entt.hpp>
@@ -69,6 +75,8 @@ struct MetalRenderDevice::NativeState {
     MetalBlitPipelines BlitPipelines;
     MetalTextureHeap   Heap;
 
+    bool IsImGuiInitialized = false;
+
     // Render can wait on a slot concurrently with RHI publishing its next submission.
     std::mutex                                     Mutex;
     std::vector<NS::SharedPtr<MTL::CommandBuffer>> Slots;
@@ -108,6 +116,16 @@ auto MetalRenderDevice::Initialize(IWindowSystem* WindowSys) -> std::expected<vo
         State->Layer->setDevice(State->Device.get());
         State->Layer->setPixelFormat(MTL::PixelFormatBGRA8Unorm);
         State->Layer->setFramebufferOnly(false);
+
+        if (ImGui::GetCurrentContext()) {
+            if (!ImGui_ImplGlfw_InitForOther(State->Window->GetNativeHandle(), true))
+                return std::unexpected(ErrorMessage("Metal ImGui platform initialization failed"));
+            if (!InitializeMetalImGui(State->Device.get())) {
+                ImGui_ImplGlfw_Shutdown();
+                return std::unexpected(ErrorMessage("Metal ImGui renderer initialization failed"));
+            }
+            State->IsImGuiInitialized = true;
+        }
 
         auto  Target      = std::make_unique<MetalBackBuffer>(WindowSys->GetFramebufferExtent());
         auto& BackBuffer  = *Target;
@@ -284,8 +302,6 @@ auto MetalRenderDevice::Tick() -> std::expected<void, ErrorMessage> {
 auto MetalRenderDevice::Execute(RenderResult& Result) -> std::expected<void, ErrorMessage> {
     if (!m_State || !m_State->Command)
         return std::unexpected(ErrorMessage("Metal Execute requires an active frame"));
-    if (Result.ImGuiPresentationOverlay)
-        return std::unexpected(ErrorMessage("Metal cannot encode the ImGui overlay"));
     auto       Pool    = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
     const auto Resolve = [this](const RHIRef<RHITexture>& Ref) -> MTL::Texture* {
         if (Ref == m_State->BackBuffer)
@@ -392,6 +408,25 @@ auto MetalRenderDevice::Execute(RenderResult& Result) -> std::expected<void, Err
                 return std::unexpected(Encoded.error().Append(Node.Name));
         }
     }
+    if (const auto& Overlay = Result.ImGuiPresentationOverlay) {
+        if (!m_State->IsImGuiInitialized || !Overlay->Snapshot || !Overlay->TextureQueue || !Overlay->TextureMutex)
+            return std::unexpected(ErrorMessage("Incomplete Metal ImGui presentation state"));
+        auto& Data = Overlay->Snapshot->DrawData;
+        {
+            std::lock_guard Lock(*Overlay->TextureMutex);
+            Overlay->TextureQueue->ProcessRequests(&Data);
+        }
+        // Preserve the scene underneath the editor. ImGui's descriptor follows the acquired drawable.
+        if (m_State->Drawable) {
+            auto* Pass  = MTL::RenderPassDescriptor::renderPassDescriptor();
+            auto* Color = Pass->colorAttachments()->object(0);
+            Color->setTexture(m_State->Drawable->texture());
+            Color->setLoadAction(MTL::LoadActionLoad);
+            Color->setStoreAction(MTL::StoreActionStore);
+            if (!RenderMetalImGui(&Data, m_State->Command.get(), Pass))
+                return std::unexpected(ErrorMessage("Metal ImGui rendering failed"));
+        }
+    }
     return {};
 }
 
@@ -453,6 +488,8 @@ auto MetalRenderDevice::Shutdown() -> std::expected<void, ErrorMessage> {
         return {};
 
     auto Result = WaitIdle();
+    if (m_State->IsImGuiInitialized)
+        ImGui_ImplMetal_Shutdown();
     if (m_State->Window) {
         auto& Target = static_cast<MetalBackBuffer&>(*m_State->BackBuffer);
         m_State->Window->GetEventDispatcher().sink<FramebufferResizeEvent>().disconnect<&MetalBackBuffer::Resize>(

@@ -123,6 +123,17 @@ add_requireconfs("imgui-club.imgui", {
 })
 
 if is_plat("macosx") then
+    -- The imgui recipe builds GLFW and Vulkan but omits the upstream Metal backend.
+    package("imgui-metal")
+        set_kind("library", {headeronly = true})
+        set_license("MIT")
+        add_urls("https://github.com/ocornut/imgui/archive/refs/tags/v1.92.9b.tar.gz")
+        add_versions("1.92.9", "21d8a0a565e85dce943e375db00812c2f3f0ab21f3f0f7964e364a63422d7f99")
+        on_install("macosx", function (package)
+            os.cp("backends/imgui_impl_metal.*", package:installdir("include"))
+        end)
+    package_end()
+    add_requires("imgui-metal 1.92.9")
     add_requires("metal-cpp 26")
     add_requires("spirv-cross vulkan-sdk-1.4.350.0", {system = false})
 end
