@@ -17,6 +17,7 @@ import :Resources;
 import :Blit;
 import :Bindings;
 import :Compute;
+import :Graphics;
 import std;
 
 namespace SoulEngine {
@@ -214,6 +215,13 @@ auto MetalRenderDevice::FindBindlessTextureIndex(const RHIRef<RHITexture>& Textu
     return std::nullopt;
 }
 
+auto MetalRenderDevice::CreateGraphicsPipeline(StringView Name, const RHIGraphicsPipelineDesc& Desc)
+    -> std::expected<RHIRef<RHIGraphicsPipeline>, ErrorMessage> {
+    if (!m_State)
+        return std::unexpected(ErrorMessage("Metal device is inactive"));
+    return MetalGraphicsPipeline::Create(Desc, *m_State->Device.get(), Name);
+}
+
 auto MetalRenderDevice::CreateComputePipeline(StringView Name, const RHIComputePipelineDesc& Desc)
     -> std::expected<RHIRef<RHIComputePipeline>, ErrorMessage> {
     if (!m_State)
@@ -323,27 +331,65 @@ auto MetalRenderDevice::Execute(RenderResult& Result) -> std::expected<void, Err
                 continue;
             }
             const auto* Pass = std::get_if<RHIGraphicsPassPayload>(&Node.Payload);
-            if (!Pass || !Pass->Commands.GetCommands().empty() || Pass->Attachments.DepthAttachment ||
-                Pass->Attachments.ColorAttachments.size() != 1)
+            if (!Pass)
                 return std::unexpected(ErrorMessage(Format("Unsupported Metal pass '{}'", Node.Name)));
-            const auto& Target = Pass->Attachments.ColorAttachments.front();
-            const auto* Color  = std::get_if<std::array<Float32, 4>>(&Target.ClearValue);
-            if (!Target.Clear || !Color || !Target.View.Texture || Target.View.Range.BaseMipLevel != 0)
-                return std::unexpected(ErrorMessage("Expected a floating-point Metal color clear"));
-            // A minimized or occluded window can temporarily have no drawable.
-            auto* Image = Resolve(Target.View.Texture);
-            if (!Image)
+            if (!Pass->Pipeline && !Pass->Commands.GetCommands().empty())
+                return std::unexpected(ErrorMessage("Metal draw requires a ready graphics pipeline"));
+            const auto& Targets = Pass->Attachments;
+            if (Targets.ColorAttachments.size() > 8 || (Targets.ColorAttachments.empty() && !Targets.DepthAttachment))
+                return std::unexpected(ErrorMessage("Invalid Metal attachment count"));
+            auto* Desc          = MTL::RenderPassDescriptor::renderPassDescriptor();
+            bool  IsUnavailable = false;
+            for (Uint32 I = 0; I < Targets.ColorAttachments.size(); ++I) {
+                const auto& Target = Targets.ColorAttachments[I];
+                if (!Target.View.Texture || Target.View.Range.BaseMipLevel >= Target.View.Texture->GetMipLevelCount())
+                    return std::unexpected(ErrorMessage("Invalid Metal color attachment"));
+                auto* Image = Resolve(Target.View.Texture);
+                if (!Image) {
+                    IsUnavailable = true;
+                    break;
+                }
+                auto* Attachment = Desc->colorAttachments()->object(I);
+                Attachment->setTexture(Image);
+                Attachment->setLevel(Target.View.Range.BaseMipLevel);
+                Attachment->setLoadAction(Target.Clear ? MTL::LoadActionClear : MTL::LoadActionLoad);
+                Attachment->setStoreAction(MTL::StoreActionStore);
+                if (Target.Clear) {
+                    if (std::holds_alternative<std::monostate>(Target.ClearValue))
+                        return std::unexpected(ErrorMessage("Missing Metal color clear value"));
+                    std::visit(
+                        [Attachment]<typename T>(const T& Color) -> void {
+                            if constexpr (!std::same_as<T, std::monostate>)
+                                Attachment->setClearColor(
+                                    MTL::ClearColor::Make(Color[0], Color[1], Color[2], Color[3]));
+                        },
+                        Target.ClearValue);
+                }
+            }
+            // Skip presentation work when the window temporarily has no drawable.
+            if (IsUnavailable)
                 continue;
-            auto* Desc       = MTL::RenderPassDescriptor::renderPassDescriptor();
-            auto* Attachment = Desc->colorAttachments()->object(0);
-            Attachment->setTexture(Image);
-            Attachment->setLoadAction(MTL::LoadActionClear);
-            Attachment->setStoreAction(MTL::StoreActionStore);
-            Attachment->setClearColor(MTL::ClearColor::Make((*Color)[0], (*Color)[1], (*Color)[2], (*Color)[3]));
+            if (const auto& Depth = Targets.DepthAttachment) {
+                if (!Depth->View.Texture || Depth->View.Texture == m_State->BackBuffer ||
+                    Depth->View.Range.BaseMipLevel >= Depth->View.Texture->GetMipLevelCount())
+                    return std::unexpected(ErrorMessage("Invalid Metal depth attachment"));
+                auto* Attachment = Desc->depthAttachment();
+                Attachment->setTexture(Resolve(Depth->View.Texture));
+                Attachment->setLevel(Depth->View.Range.BaseMipLevel);
+                Attachment->setLoadAction(Depth->Clear ? MTL::LoadActionClear : MTL::LoadActionLoad);
+                Attachment->setStoreAction(MTL::StoreActionStore);
+                Attachment->setClearDepth(Depth->ClearValue.Depth);
+            }
             auto* Encoder = m_State->Command->renderCommandEncoder(Desc);
             if (!Encoder)
                 return std::unexpected(ErrorMessage("Failed to begin Metal render pass"));
+            std::expected<void, ErrorMessage> Encoded;
+            if (Pass->Pipeline)
+                Encoded = static_cast<const MetalGraphicsPipeline&>(*Pass->Pipeline)
+                              .Encode(*Encoder, *Pass, Node.Prologue, m_State->Heap);
             Encoder->endEncoding();
+            if (!Encoded)
+                return std::unexpected(Encoded.error().Append(Node.Name));
         }
     }
     return {};

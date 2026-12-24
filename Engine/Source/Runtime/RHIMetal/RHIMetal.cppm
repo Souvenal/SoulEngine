@@ -50,6 +50,9 @@ export class MetalRenderDevice final : public RHIRenderDevice {
     /// @brief Look up an index published by the RHI thread.
     [[nodiscard]] auto FindBindlessTextureIndex(const RHIRef<RHITexture>& Texture) const
         -> std::optional<Uint32> override;
+    /// @brief Create Metal raster state for the linked graphics program.
+    [[nodiscard]] auto CreateGraphicsPipeline(StringView Name, const RHIGraphicsPipelineDesc& Desc)
+        -> std::expected<RHIRef<RHIGraphicsPipeline>, ErrorMessage> override;
     /// @brief Translate a linked SPIR-V kernel into a Metal compute pipeline.
     [[nodiscard]] auto CreateComputePipeline(StringView Name, const RHIComputePipelineDesc& Desc)
         -> std::expected<RHIRef<RHIComputePipeline>, ErrorMessage> override;

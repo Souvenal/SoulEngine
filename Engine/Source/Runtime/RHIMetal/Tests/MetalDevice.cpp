@@ -241,3 +241,77 @@ TEST(MetalDevice, DispatchesReflectedCompute) {
     Dispatch();
     EXPECT_TRUE(RHIRenderDevice::Destroy());
 }
+
+TEST(MetalDevice, DrawsIndirectWithDepthAndTwoTargets) {
+    const auto* Root = std::getenv("SOUL_ENGINE_TEST_SOURCE_DIR");
+    ASSERT_NE(Root, nullptr);
+    const auto File    = Path(Root) / "Draw.slang";
+    auto       Program = ShaderCompiler::Get().CompileGraphics(
+        GraphicsCompileDesc{.Vertex   = {.SourcePath = File, .EntryPoint = "drawVertex"},
+                            .Fragment = {.SourcePath = File, .EntryPoint = "drawPixel"}});
+    ASSERT_TRUE(Program) << Program.error().ToString();
+    auto Window = CreateWindowSystem();
+    ASSERT_TRUE(Window);
+    ASSERT_TRUE(RHIRenderDevice::Create("Metal", Window->get()));
+    auto& Device = RHIRenderDevice::Get();
+    TaskGraph::Get().Init(1);
+    TaskGraph::Get().IncreaseThreadFrameIndex();
+    const auto Draw = [&]() -> void {
+        auto Pipeline = Device.CreateGraphicsPipeline(
+            "Draw",
+            {.Program = std::move(*Program),
+             .State   = {.ColorAttachments = {{.Format = RHIFormat::B8G8R8A8_UNORM}, {.Format = RHIFormat::R32_UINT}},
+                         .DepthFormat      = RHIFormat::D32_SFLOAT}});
+        ASSERT_TRUE(Pipeline) << Pipeline.error().ToString();
+        auto Color  = Device.CreateTexture("Color",
+                                           {.Format      = RHIFormat::B8G8R8A8_UNORM,
+                                            .Usage       = RHITextureUsage::RenderTarget | RHITextureUsage::TransferSrc,
+                                            .MemoryUsage = RHIMemoryUsage::GpuOnly});
+        auto Entity = Device.CreateTexture("Entity",
+                                           {.Format      = RHIFormat::R32_UINT,
+                                            .Usage       = RHITextureUsage::RenderTarget | RHITextureUsage::TransferSrc,
+                                            .MemoryUsage = RHIMemoryUsage::GpuOnly});
+        auto Depth  = Device.CreateTexture("Depth",
+                                           {.Format      = RHIFormat::D32_SFLOAT,
+                                            .Usage       = RHITextureUsage::DepthStencil,
+                                            .MemoryUsage = RHIMemoryUsage::GpuOnly});
+        ASSERT_TRUE(Color && Entity && Depth);
+        auto Readback = Device.CreateReadback("Entity", 4);
+        ASSERT_TRUE(Readback);
+        const std::array Args{RHIDrawIndirectArgs{.VertexCount = 3}};
+        auto             Buffer = Device.CreateBuffer("Draw args",
+                                                      {.SizeBytes   = sizeof(Args),
+                                                       .Usage       = RHIBufferUsage::Indirect,
+                                                       .MemoryUsage = RHIMemoryUsage::GpuOnly,
+                                                       .Lifetime    = RHILifetime::Persistent});
+        ASSERT_TRUE(Buffer);
+        ASSERT_TRUE(Device.UploadBuffer(*Buffer, std::as_bytes(std::span(Args))));
+        RenderResult Packet;
+        auto&        Graph                = Packet.PassGraphs.emplace_back();
+        auto&        Pass                 = Graph.Nodes.emplace_back().Payload.emplace<RHIGraphicsPassPayload>();
+        Pass.Pipeline                     = *Pipeline;
+        Pass.Attachments.ColorAttachments = {
+            {.View       = {.Texture = *Color, .Access = RHIAccess::Write, .Usage = RHITextureUsage::RenderTarget},
+             .ClearValue = std::array<Float32, 4>{}},
+            {.View       = {.Texture = *Entity, .Access = RHIAccess::Write, .Usage = RHITextureUsage::RenderTarget},
+             .ClearValue = std::array<Uint32, 4>{}}};
+        Pass.Attachments.DepthAttachment = RHIDepthAttachmentDesc{
+            .View = {.Texture = *Depth, .Access = RHIAccess::Write, .Usage = RHITextureUsage::DepthStencil}};
+        Pass.Commands.DrawIndirect({.Buffer = *Buffer, .Usage = RHIBufferUsage::Indirect});
+        auto& Transfer = Graph.Nodes.emplace_back().Payload.emplace<RHITransferPassPayload>();
+        Transfer.Commands.ReadbackTexture(*Entity, 0, 0, *Readback);
+        ASSERT_TRUE(Device.BeginFrame());
+        TaskGraph::Get().DrainFrameTasks(ThreadQueue::RHI);
+        ASSERT_TRUE(Device.Tick());
+        auto Result = Device.Execute(Packet);
+        ASSERT_TRUE(Result) << Result.error().ToString();
+        auto Completion = Device.EndFrame();
+        ASSERT_TRUE(Completion);
+        ASSERT_TRUE(Device.WaitFinish(*Completion));
+        const std::array<Uint32, 1> Expected{237};
+        EXPECT_TRUE(std::ranges::equal((*Readback)->TryRead(), std::as_bytes(std::span(Expected))));
+    };
+    Draw();
+    TaskGraph::Get().Shutdown();
+    EXPECT_TRUE(RHIRenderDevice::Destroy());
+}
