@@ -121,3 +121,7 @@ add_requireconfs("imgui-club.imgui", {
     override = true,
     configs = imgui_config
 })
+
+if is_plat("macosx") then
+    add_requires("metal-cpp 26")
+end

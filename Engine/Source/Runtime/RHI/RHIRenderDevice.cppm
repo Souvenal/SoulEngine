@@ -40,6 +40,7 @@ export struct RenderResult {
 export enum class RHIBackendType {
     Unknown = 0,
     Vulkan,
+    Metal,
 };
 
 /// @brief Backend-independent completion point for one submitted frame.
