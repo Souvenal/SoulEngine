@@ -36,6 +36,11 @@ RayTracingRenderer::~RayTracingRenderer() {
 }
 
 [[nodiscard]] auto RayTracingRenderer::OnAttach() -> std::expected<void, ErrorMessage> {
+    // Reject the switch before allocating resources so the current renderer stays active.
+    if (RHIRenderDevice::Get().GetBackendType() == RHIBackendType::Metal) {
+        return std::unexpected(ErrorMessage("Metal does not support the ray-tracing pipeline. Select Raster."));
+    }
+
     return RHIRenderDevice::Get()
         .CreateSampler("Renderer/RayTracing/Sampler/Linear", {.Profile = RHISamplerProfile::LinearRepeat})
         .transform([this](RHIRef<RHISampler>&& Sampler) { m_SamplerLinear = std::move(Sampler); })
