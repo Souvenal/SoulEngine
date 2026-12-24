@@ -29,11 +29,13 @@ struct MetalStage {
 };
 
 /// @brief Translate the selected SPIR-V entry point and preserve the RHI parameter paths for encoding.
-[[nodiscard]] auto CompileMetalStage(MTL::Device&            Device,
-                                     std::span<const Uint32> Code,
-                                     const String&           Entry,
-                                     SpvExecutionModel       Model,
-                                     const ShaderReflection& Reflection) -> std::expected<MetalStage, ErrorMessage> {
+[[nodiscard]] auto CompileMetalStage(MTL::Device&                             Device,
+                                     std::span<const Uint32>                  Code,
+                                     const String&                            Entry,
+                                     SpvExecutionModel                        Model,
+                                     const ShaderReflection&                  Reflection,
+                                     std::span<const RHIColorAttachmentState> Colors = {})
+    -> std::expected<MetalStage, ErrorMessage> {
     if (Code.empty() || Entry.empty())
         return std::unexpected(ErrorMessage("Missing Metal shader code or entry point"));
 
@@ -57,6 +59,31 @@ struct MetalStage {
         spvc_compiler_options_set_uint(Options, SPVC_COMPILER_OPTION_MSL_VERSION, SPVC_MAKE_MSL_VERSION(3, 0, 0)) !=
             SPVC_SUCCESS)
         return Failure();
+
+    // Metal requires at least as many output components as the destination, including RGB normals in RGBA.
+    if (!Colors.empty()) {
+        if (spvc_compiler_options_set_bool(
+                Options, SPVC_COMPILER_OPTION_MSL_PAD_FRAGMENT_OUTPUT_COMPONENTS, SPVC_TRUE) != SPVC_SUCCESS)
+            return Failure();
+        for (Uint32 I = 0; I < Colors.size(); ++I) {
+            Uint32 Components = 4;
+            switch (Colors[I].Format) {
+            case RHIFormat::R32_UINT:
+            case RHIFormat::R32_SFLOAT:
+            case RHIFormat::R8_UNORM:
+                Components = 1;
+                break;
+            case RHIFormat::R8G8_UNORM:
+            case RHIFormat::R32G32_SFLOAT:
+                Components = 2;
+                break;
+            default:
+                break;
+            }
+            if (spvc_compiler_msl_set_fragment_output_components(Compiler, I, Components) != SPVC_SUCCESS)
+                return Failure();
+        }
+    }
 
     // Discrete resources use native slots. Only the unbounded texture heap needs a device argument buffer.
     const auto Map = [&](Uint32 Set, Uint32 Binding, Uint32 Slot, Uint32 Count = 1) -> bool {

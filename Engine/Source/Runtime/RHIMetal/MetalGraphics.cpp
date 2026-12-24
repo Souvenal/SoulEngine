@@ -119,8 +119,12 @@ class MetalGraphicsPipeline final : public RHIGraphicsPipeline {
             Device, Program.Code, Program.VertexEntryPointName, SpvExecutionModelVertex, Program.Reflection);
         if (!Vertex)
             return std::unexpected(Vertex.error().Append(String(Name)));
-        auto Fragment = CompileMetalStage(
-            Device, Program.Code, Program.FragmentEntryPointName, SpvExecutionModelFragment, Program.Reflection);
+        auto Fragment = CompileMetalStage(Device,
+                                          Program.Code,
+                                          Program.FragmentEntryPointName,
+                                          SpvExecutionModelFragment,
+                                          Program.Reflection,
+                                          State.ColorAttachments);
         if (!Fragment)
             return std::unexpected(Fragment.error().Append(String(Name)));
         auto Descriptor = NS::TransferPtr(MTL::RenderPipelineDescriptor::alloc()->init());

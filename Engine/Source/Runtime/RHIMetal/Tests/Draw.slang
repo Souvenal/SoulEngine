@@ -5,14 +5,14 @@ float4 drawVertex(uint id : SV_VertexID) : SV_Position {
 }
 
 struct Pixel {
-    float4 color : SV_Target0;
+    float3 color : SV_Target0;
     uint entity : SV_Target1;
 };
 
 [shader("fragment")]
 Pixel drawPixel() {
     Pixel result;
-    result.color = float4(0, 1, 0, 1);
+    result.color = float3(0, 1, 0);
     result.entity = 237;
     return result;
 }
