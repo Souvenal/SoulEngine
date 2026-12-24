@@ -41,11 +41,14 @@ export class SelectionMaskPass {
         RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>         SelectedInstances;
         RGBufferView<RHIBufferUsage::Indirect, RHIAccess::Read>        SelectedIndirect;
         RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>         GeometryTable;
-        RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>         MaterialTable;
-        RGBufferView<RHIBufferUsage::Constant, RHIAccess::Read>        FrameBuffer;
-        RGBufferView<RHIBufferUsage::Constant, RHIAccess::Read>        ViewBuffer;
-        RHIRef<RHISampler>                                             LinearSampler = nullptr;
-        Uint32                                                         DrawCount     = 0;
+        /// @brief Buffers accessed through GPU addresses in the geometry table.
+        std::vector<RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read, RHISyncStage::VertexShader>>
+                                                                GeometryStreams = {};
+        RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>  MaterialTable;
+        RGBufferView<RHIBufferUsage::Constant, RHIAccess::Read> FrameBuffer;
+        RGBufferView<RHIBufferUsage::Constant, RHIAccess::Read> ViewBuffer;
+        RHIRef<RHISampler>                                      LinearSampler = nullptr;
+        Uint32                                                  DrawCount     = 0;
     };
 
     [[nodiscard]] static auto BuildAttachments(const Parameter& Params) -> RHIGraphicsAttachments {

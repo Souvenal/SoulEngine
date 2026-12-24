@@ -95,7 +95,7 @@ auto RasterRenderer::OnDetach() -> void {
     auto       TextureIndices = ResolveBindlessTextureIndices(Scene.Textures);
     if (!TextureIndices)
         return std::unexpected(TextureIndices.error().Append("Raster bindless texture resolution failed"));
-    const auto DrawData      = SceneGpuData::Create(Instances, Scene.Lights, *TextureIndices, UseVertexInput);
+    const auto DrawData      = SceneGpuData::Create(Instances, Scene.Lights, *TextureIndices, true);
     const bool NeedsIndirect = !UseVertexInput || (Editor.SelectedEntity && !Editor.Views.empty());
     const auto IndirectCommands =
         NeedsIndirect ? BuildRasterIndirectCommands(DrawData) : std::vector<RHIDrawIndirectArgs>{};
@@ -279,7 +279,15 @@ auto RasterRenderer::OnDetach() -> void {
     RGBuffer SelectedInstances = {};
     RGBuffer SelectedIndirect  = {};
 
+    // Import the allocations behind device addresses once for both vertex-pulling passes.
+    std::vector<RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read, RHISyncStage::VertexShader>> GeometryStreams;
     if (NeedsIndirect) {
+        for (const auto& Inputs : DrawData.GeometryVertexInputs) {
+            for (const auto& Buffer : Inputs.Vertices)
+                if (Buffer)
+                    GeometryStreams.emplace_back(ViewGraph.Import(Buffer));
+            GeometryStreams.emplace_back(ViewGraph.Import(Inputs.Index));
+        }
         const auto InstanceDataSize = DrawData.InstanceRecords.size() * sizeof(InstanceRecord::GpuData);
         const auto IndirectDataSize = IndirectCommands.size() * sizeof(RHIDrawIndirectArgs);
 
@@ -348,6 +356,7 @@ auto RasterRenderer::OnDetach() -> void {
                 .InstanceBuffer     = ViewInstances,
                 .IndirectBuffer     = ViewIndirect,
                 .GeometryBuffer     = GeometryTable,
+                .GeometryStreams    = GeometryStreams,
                 .MaterialBuffer     = MaterialTable,
                 .FrameBuffer        = FrameCB,
                 .ViewBuffer         = ViewCB,
@@ -429,6 +438,7 @@ auto RasterRenderer::OnDetach() -> void {
             .SelectedInstances = SelectedInstances,
             .SelectedIndirect  = SelectedIndirect,
             .GeometryTable     = GeometryTable,
+            .GeometryStreams   = std::move(GeometryStreams),
             .MaterialTable     = MaterialTable,
             .FrameBuffer       = FrameCB,
             .ViewBuffer        = ViewCB,
