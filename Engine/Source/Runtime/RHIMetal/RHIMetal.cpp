@@ -8,9 +8,11 @@ module;
 module RHIMetal;
 
 import Core;
+import TaskGraph;
 import RHI;
 import WindowSystem;
 import WindowSystem.Glfw;
+import :Resources;
 import std;
 
 namespace SoulEngine {
@@ -56,6 +58,8 @@ struct MetalRenderDevice::NativeState {
     RHIRef<RHITexture>                BackBuffer;
     NS::SharedPtr<CA::MetalDrawable>  Drawable;
     NS::SharedPtr<MTL::CommandBuffer> Command;
+
+    std::vector<std::function<void(MTL::BlitCommandEncoder&)>> Uploads;
 
     // Render can wait on a slot concurrently with RHI publishing its next submission.
     std::mutex                                     Mutex;
@@ -117,6 +121,69 @@ auto MetalRenderDevice::GetCommandQueue() const -> MTL::CommandQueue* {
     return m_State ? m_State->Queue.get() : nullptr;
 }
 
+auto MetalRenderDevice::CreateReadback(StringView Name, Uint64 SizeBytes)
+    -> std::expected<RHIRef<RHIReadback>, ErrorMessage> {
+    if (!m_State || !SizeBytes)
+        return std::unexpected(ErrorMessage("Metal readback requires an active device and nonzero capacity"));
+    const auto Count = m_State->Slots.size() + 1;
+    if (SizeBytes > m_State->Device->maxBufferLength() ||
+        MetalReadback::Stride(SizeBytes) > m_State->Device->maxBufferLength() / Count)
+        return std::unexpected(ErrorMessage("Metal readback exceeds maximum allocation"));
+    auto Buffer = NS::TransferPtr(
+        m_State->Device->newBuffer(MetalReadback::Stride(SizeBytes) * Count, MTL::ResourceStorageModeShared));
+    if (!Buffer)
+        return std::unexpected(ErrorMessage("Metal readback allocation failed"));
+    return PublishMetalResource<RHIReadback>(
+        std::make_unique<MetalReadback>(Name, SizeBytes, std::move(Buffer), Count));
+}
+
+auto MetalRenderDevice::UploadBuffer(RHIRef<RHIBuffer> Buffer, std::span<const std::byte> Data)
+    -> std::expected<void, ErrorMessage> {
+    if (!m_State || !Buffer || Data.size() != Buffer->GetSize())
+        return std::unexpected(ErrorMessage("Metal buffer upload requires the complete allocation"));
+    auto Snapshot =
+        NS::TransferPtr(m_State->Device->newBuffer(Data.data(), Data.size(), MTL::ResourceStorageModeShared));
+    if (!Snapshot)
+        return std::unexpected(ErrorMessage("Metal buffer staging allocation failed"));
+    return TaskGraph::Get().EnqueueFrameTask(ThreadQueue::RHI, [this, Buffer, Snapshot] {
+        m_State->Uploads.emplace_back([Buffer, Snapshot](MTL::BlitCommandEncoder& Encoder) -> void {
+            Encoder.copyFromBuffer(
+                Snapshot.get(), 0, static_cast<MetalBuffer&>(*Buffer).GetBuffer(), 0, Buffer->GetSize());
+        });
+    });
+}
+
+auto MetalRenderDevice::UploadTexture(RHIRef<RHITexture> Texture, std::span<const std::byte> Data)
+    -> std::expected<void, ErrorMessage> {
+    if (!m_State || !Texture || Texture == m_State->BackBuffer || Texture->GetFormat() == RHIFormat::D32_SFLOAT ||
+        Texture->GetFormat() == RHIFormat::D32_SFLOAT_S8_UINT)
+        return std::unexpected(ErrorMessage("Metal upload requires an allocated color texture"));
+    const auto Row = Uint64(Texture->GetWidth()) * Texture->GetChannels();
+    if (Data.size() != Row * Texture->GetHeight() ||
+        Texture->GetChannels() != GetMetalFormat(Texture->GetFormat()).Bytes)
+        return std::unexpected(ErrorMessage("Metal texture upload requires tightly packed mip zero"));
+    auto Snapshot =
+        NS::TransferPtr(m_State->Device->newBuffer(Data.data(), Data.size(), MTL::ResourceStorageModeShared));
+    if (!Snapshot)
+        return std::unexpected(ErrorMessage("Metal texture staging allocation failed"));
+    return TaskGraph::Get().EnqueueFrameTask(ThreadQueue::RHI, [this, Texture, Snapshot, Row] {
+        m_State->Uploads.emplace_back([Texture, Snapshot, Row](MTL::BlitCommandEncoder& Encoder) -> void {
+            auto* Image = static_cast<MetalTexture&>(*Texture).GetTexture();
+            Encoder.copyFromBuffer(Snapshot.get(),
+                                   0,
+                                   Row,
+                                   0,
+                                   MTL::Size::Make(Image->width(), Image->height(), 1),
+                                   Image,
+                                   0,
+                                   0,
+                                   MTL::Origin::Make(0, 0, 0));
+            if (Texture->GetMipLevelCount() > 1)
+                Encoder.generateMipmaps(Image);
+        });
+    });
+}
+
 auto MetalRenderDevice::GetBackBuffer() const -> RHIRef<RHITexture> {
     return m_State ? m_State->BackBuffer : nullptr;
 }
@@ -155,6 +222,17 @@ auto MetalRenderDevice::BeginFrame() -> std::expected<void, ErrorMessage> {
 auto MetalRenderDevice::Tick() -> std::expected<void, ErrorMessage> {
     if (!m_State || !m_State->Command)
         return std::unexpected(ErrorMessage("Metal Tick requires an active frame"));
+    if (!m_State->Uploads.empty()) {
+        // Stage this frame's writes together before any graphics or compute consumers.
+        auto  Pool    = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+        auto* Encoder = m_State->Command->blitCommandEncoder();
+        if (!Encoder)
+            return std::unexpected(ErrorMessage("Metal upload encoder unavailable"));
+        for (const auto& Upload : m_State->Uploads)
+            Upload(*Encoder);
+        Encoder->endEncoding();
+        m_State->Uploads.clear();
+    }
     return {};
 }
 
@@ -163,24 +241,42 @@ auto MetalRenderDevice::Execute(RenderResult& Result) -> std::expected<void, Err
         return std::unexpected(ErrorMessage("Metal Execute requires an active frame"));
     if (Result.ImGuiPresentationOverlay)
         return std::unexpected(ErrorMessage("Metal cannot encode the ImGui overlay"));
-    auto Pool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+    auto       Pool    = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+    const auto Resolve = [this](const RHIRef<RHITexture>& Ref) -> MTL::Texture* {
+        if (Ref == m_State->BackBuffer)
+            return m_State->Drawable ? m_State->Drawable->texture() : nullptr;
+        return static_cast<MetalTexture&>(*Ref).GetTexture();
+    };
     for (const auto& Graph : Result.PassGraphs) {
         for (const auto& Node : Graph.Nodes) {
+            if (const auto* Transfer = std::get_if<RHITransferPassPayload>(&Node.Payload)) {
+                for (const auto& Command : Transfer->Commands.GetCommands()) {
+                    const auto* Copy = std::get_if<RHIReadbackTextureCmd>(&Command);
+                    if (!Copy || !Copy->Source || !Copy->Target)
+                        return std::unexpected(ErrorMessage("Invalid or unsupported Metal transfer command"));
+                    if (auto* Source = Resolve(Copy->Source)) {
+                        auto& Readback = static_cast<MetalReadback&>(*Copy->Target);
+                        if (auto R = Readback.Encode(m_State->Command.get(), Source, *Copy); !R)
+                            return R;
+                    }
+                }
+                continue;
+            }
             const auto* Pass = std::get_if<RHIGraphicsPassPayload>(&Node.Payload);
             if (!Pass || !Pass->Commands.GetCommands().empty() || Pass->Attachments.DepthAttachment ||
                 Pass->Attachments.ColorAttachments.size() != 1)
                 return std::unexpected(ErrorMessage(Format("Unsupported Metal pass '{}'", Node.Name)));
             const auto& Target = Pass->Attachments.ColorAttachments.front();
             const auto* Color  = std::get_if<std::array<Float32, 4>>(&Target.ClearValue);
-            if (!Target.Clear || !Color || !Target.View.Texture || Target.View.Texture != m_State->BackBuffer ||
-                Target.View.Range.BaseMipLevel != 0)
-                return std::unexpected(ErrorMessage("Expected a floating-point Metal back buffer clear"));
+            if (!Target.Clear || !Color || !Target.View.Texture || Target.View.Range.BaseMipLevel != 0)
+                return std::unexpected(ErrorMessage("Expected a floating-point Metal color clear"));
             // A minimized or occluded window can temporarily have no drawable.
-            if (!m_State->Drawable)
+            auto* Image = Resolve(Target.View.Texture);
+            if (!Image)
                 continue;
             auto* Desc       = MTL::RenderPassDescriptor::renderPassDescriptor();
             auto* Attachment = Desc->colorAttachments()->object(0);
-            Attachment->setTexture(m_State->Drawable->texture());
+            Attachment->setTexture(Image);
             Attachment->setLoadAction(MTL::LoadActionClear);
             Attachment->setStoreAction(MTL::StoreActionStore);
             Attachment->setClearColor(MTL::ClearColor::Make((*Color)[0], (*Color)[1], (*Color)[2], (*Color)[3]));

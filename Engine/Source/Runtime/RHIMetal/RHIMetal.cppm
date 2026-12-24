@@ -26,6 +26,24 @@ export class MetalRenderDevice final : public RHIRenderDevice {
     [[nodiscard]] auto GetBackendType() const -> RHIBackendType override;
     /// @brief Borrow the native queue for encoding while initialized, or return null when inactive.
     [[nodiscard]] auto GetCommandQueue() const -> MTL::CommandQueue*;
+    /// @brief Allocate buffer storage for a persistent or transient handle.
+    [[nodiscard]] auto CreateBuffer(StringView Name, const RHIBufferDesc& Desc)
+        -> std::expected<RHIRef<RHIBuffer>, ErrorMessage> override;
+    /// @brief Allocate a private texture with the declared roles.
+    [[nodiscard]] auto CreateTexture(StringView Name, const RHITextureDesc& Desc)
+        -> std::expected<RHIRef<RHITexture>, ErrorMessage> override;
+    /// @brief Create immutable Metal sampling state.
+    [[nodiscard]] auto CreateSampler(StringView Name, const RHISamplerDesc& Desc)
+        -> std::expected<RHIRef<RHISampler>, ErrorMessage> override;
+    /// @brief Allocate a shared ring for Game thread polling.
+    [[nodiscard]] auto CreateReadback(StringView Name, Uint64 SizeBytes)
+        -> std::expected<RHIRef<RHIReadback>, ErrorMessage> override;
+    /// @brief Snapshot a complete buffer for the submitting frame.
+    [[nodiscard]] auto UploadBuffer(RHIRef<RHIBuffer> Buffer, std::span<const std::byte> Data)
+        -> std::expected<void, ErrorMessage> override;
+    /// @brief Snapshot mip zero for the submitting frame.
+    [[nodiscard]] auto UploadTexture(RHIRef<RHITexture> Texture, std::span<const std::byte> Data)
+        -> std::expected<void, ErrorMessage> override;
     /// @brief Return the stable color target shared with Render.
     [[nodiscard]] auto GetBackBuffer() const -> RHIRef<RHITexture> override;
     /// @brief Acquire a drawable and start a command buffer on the RHI thread.

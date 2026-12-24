@@ -10,6 +10,7 @@ import Core;
 import RHI;
 import RHIMetal;
 import WindowSystem;
+import TaskGraph;
 import std;
 
 using namespace SoulEngine;
@@ -83,6 +84,11 @@ TEST(MetalDevice, PresentsWindowFrames) {
         Pass.Attachments.ColorAttachments.push_back(RHIColorAttachmentDesc{
             .View       = {.Texture = Target, .Access = RHIAccess::Write, .Usage = RHITextureUsage::RenderTarget},
             .ClearValue = std::array<Float32, 4>{0.04f, 0.25f, 0.65f, 1.0f}});
+        auto Readback = Device.CreateReadback("Window color", 4);
+        ASSERT_TRUE(Readback);
+        EXPECT_TRUE((*Readback)->TryRead().empty());
+        auto& Transfer = Packet.PassGraphs.back().Nodes.emplace_back().Payload.emplace<RHITransferPassPayload>();
+        Transfer.Commands.ReadbackTexture(Target, 0, 0, *Readback);
         EXPECT_TRUE(Device.WaitFinish({}));
         EXPECT_FALSE(Device.EndFrame());
         EXPECT_FALSE(Device.WaitFinish({.Value = 1}));
@@ -97,9 +103,67 @@ TEST(MetalDevice, PresentsWindowFrames) {
             EXPECT_EQ(Completion->Value, Index);
             EXPECT_TRUE(Device.WaitFinish(*Completion));
             EXPECT_EQ(Target, Device.GetBackBuffer());
+            const std::vector<std::byte> BGRA{std::byte{166}, std::byte{64}, std::byte{10}, std::byte{255}};
+            EXPECT_EQ((*Readback)->TryRead(), BGRA);
         }
         EXPECT_TRUE(Device.WaitFinish({.Value = 1}));
     };
     ExerciseFrames();
+    EXPECT_TRUE(RHIRenderDevice::Destroy());
+}
+
+TEST(MetalDevice, UploadsFrameSnapshot) {
+    auto Window = CreateWindowSystem();
+    ASSERT_TRUE(Window);
+    ASSERT_TRUE(RHIRenderDevice::Create("Metal", Window->get()));
+    auto& Device = RHIRenderDevice::Get();
+    TaskGraph::Get().Init(1);
+    TaskGraph::Get().IncreaseThreadFrameIndex();
+    const auto ExerciseUploads = [&]() -> void {
+        EXPECT_FALSE(Device.CreateBuffer("Empty", {}));
+        EXPECT_FALSE(Device.CreateTexture("Missing usage", {}));
+        EXPECT_FALSE(Device.CreateReadback("Empty", 0));
+        EXPECT_TRUE(Device.CreateSampler("Repeat", {}));
+        auto Buffer = Device.CreateBuffer("Vertices",
+                                          {.SizeBytes   = 16,
+                                           .Usage       = RHIBufferUsage::Vertex,
+                                           .MemoryUsage = RHIMemoryUsage::GpuOnly,
+                                           .Lifetime    = RHILifetime::Persistent});
+        ASSERT_TRUE(Buffer);
+        EXPECT_NE((*Buffer)->GetDeviceAddress(), 0u);
+        auto Image = Device.CreateTexture("Source",
+                                          {.Width       = 2,
+                                           .Height      = 2,
+                                           .Format      = RHIFormat::R8G8B8A8_UNORM,
+                                           .Usage       = RHITextureUsage::TransferSrc,
+                                           .MemoryUsage = RHIMemoryUsage::GpuOnly});
+        ASSERT_TRUE(Image);
+        auto Readback = Device.CreateReadback("Result", 16);
+        ASSERT_TRUE(Readback);
+        std::vector<std::byte> Bytes(16);
+        for (Uint8 I = 0; I < 16; ++I)
+            Bytes[I] = std::byte{I};
+        const auto Expected = Bytes;
+        EXPECT_FALSE(Device.UploadBuffer(*Buffer, {}));
+        EXPECT_FALSE(Device.UploadTexture(*Image, {}));
+        ASSERT_TRUE(Device.UploadBuffer(*Buffer, Bytes));
+        ASSERT_TRUE(Device.UploadTexture(*Image, Bytes));
+        std::fill(Bytes.begin(), Bytes.end(), std::byte{0});
+        ASSERT_TRUE(Device.BeginFrame());
+        TaskGraph::Get().DrainFrameTasks(ThreadQueue::RHI);
+        ASSERT_TRUE(Device.Tick());
+        RenderResult Packet;
+        auto&        Transfer =
+            Packet.PassGraphs.emplace_back().Nodes.emplace_back().Payload.emplace<RHITransferPassPayload>();
+        Transfer.Commands.ReadbackTexture(*Image, 0, 0, *Readback, 2, 2);
+        ASSERT_TRUE(Device.Execute(Packet));
+        EXPECT_TRUE((*Readback)->TryRead().empty());
+        auto Completion = Device.EndFrame();
+        ASSERT_TRUE(Completion);
+        ASSERT_TRUE(Device.WaitFinish(*Completion));
+        EXPECT_EQ((*Readback)->TryRead(), Expected);
+    };
+    ExerciseUploads();
+    TaskGraph::Get().Shutdown();
     EXPECT_TRUE(RHIRenderDevice::Destroy());
 }

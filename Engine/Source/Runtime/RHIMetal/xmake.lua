@@ -1,10 +1,10 @@
 soul_module("RHIMetal", {
     deps = {"RHI"},
     impl = {
-        deps = {"Core", "RHI", "WindowSystem"},
-        packages = {"metal-cpp", "glfw", "entt"},
+        deps = {"Core", "RHI", "WindowSystem", "TaskGraph"},
+        packages = {"metal-cpp", "glfw", "entt", "magic_enum"},
     },
-    tests = {additional_packages = {"metal-cpp"}},
+    tests = {additional_deps = {"TaskGraph"}, additional_packages = {"metal-cpp"}},
 })
 
 target("RHIMetal.Impl")
