@@ -44,6 +44,15 @@ export class MetalRenderDevice final : public RHIRenderDevice {
     /// @brief Snapshot mip zero for the submitting frame.
     [[nodiscard]] auto UploadTexture(RHIRef<RHITexture> Texture, std::span<const std::byte> Data)
         -> std::expected<void, ErrorMessage> override;
+    /// @brief Append sampled images on the submitting frame's RHI queue.
+    [[nodiscard]] auto RegisterBindlessTextures(std::span<const RHIRef<RHITexture>> Textures)
+        -> std::expected<void, ErrorMessage> override;
+    /// @brief Look up an index published by the RHI thread.
+    [[nodiscard]] auto FindBindlessTextureIndex(const RHIRef<RHITexture>& Texture) const
+        -> std::optional<Uint32> override;
+    /// @brief Translate a linked SPIR-V kernel into a Metal compute pipeline.
+    [[nodiscard]] auto CreateComputePipeline(StringView Name, const RHIComputePipelineDesc& Desc)
+        -> std::expected<RHIRef<RHIComputePipeline>, ErrorMessage> override;
     /// @brief Return the stable color target shared with Render.
     [[nodiscard]] auto GetBackBuffer() const -> RHIRef<RHITexture> override;
     /// @brief Acquire a drawable and start a command buffer on the RHI thread.

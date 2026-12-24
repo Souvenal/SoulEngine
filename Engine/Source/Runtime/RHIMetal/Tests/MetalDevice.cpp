@@ -11,6 +11,8 @@ import RHI;
 import RHIMetal;
 import WindowSystem;
 import TaskGraph;
+import ShaderCompiler;
+import Shader;
 import std;
 
 using namespace SoulEngine;
@@ -191,5 +193,51 @@ TEST(MetalDevice, UploadsFrameSnapshot) {
     };
     ExerciseUploads();
     TaskGraph::Get().Shutdown();
+    EXPECT_TRUE(RHIRenderDevice::Destroy());
+}
+
+TEST(MetalDevice, DispatchesReflectedCompute) {
+    const auto* Root = std::getenv("SOUL_ENGINE_TEST_SOURCE_DIR");
+    ASSERT_NE(Root, nullptr);
+    auto Program = ShaderCompiler::Get().CompileCompute(
+        ComputeCompileDesc{.Compute = {.SourcePath = Path(Root) / "WritePixels.slang", .EntryPoint = "writePixels"}});
+    ASSERT_TRUE(Program) << Program.error().ToString();
+    auto Window = CreateWindowSystem();
+    ASSERT_TRUE(Window);
+    ASSERT_TRUE(RHIRenderDevice::Create("Metal", Window->get()));
+    auto&      Device   = RHIRenderDevice::Get();
+    const auto Dispatch = [&]() -> void {
+        auto Pipeline = Device.CreateComputePipeline("Write", {.Program = std::move(*Program)});
+        ASSERT_TRUE(Pipeline) << Pipeline.error().ToString();
+        auto Image = Device.CreateTexture("Storage",
+                                          {.Width       = 4,
+                                           .Height      = 1,
+                                           .Format      = RHIFormat::R32_UINT,
+                                           .Usage       = RHITextureUsage::Storage | RHITextureUsage::TransferSrc,
+                                           .MemoryUsage = RHIMemoryUsage::GpuOnly});
+        ASSERT_TRUE(Image);
+        auto Readback = Device.CreateReadback("Pixels", 16);
+        ASSERT_TRUE(Readback);
+        RenderResult Packet;
+        auto&        Graph = Packet.PassGraphs.emplace_back();
+        auto&        Pass  = Graph.Nodes.emplace_back().Payload.emplace<RHIComputePassPayload>();
+        Pass.Pipeline      = *Pipeline;
+        Pass.Bindings.SetTexture("data.output",
+                                 {.Texture = *Image, .Access = RHIAccess::Write, .Usage = RHITextureUsage::Storage});
+        Pass.Bindings.AddPushConstants("seed", Uint32{73});
+        Pass.Commands.Dispatch(2);
+        auto& Transfer = Graph.Nodes.emplace_back().Payload.emplace<RHITransferPassPayload>();
+        Transfer.Commands.ReadbackTexture(*Image, 0, 0, *Readback, 4, 1);
+        ASSERT_TRUE(Device.BeginFrame());
+        ASSERT_TRUE(Device.Tick());
+        auto Result = Device.Execute(Packet);
+        ASSERT_TRUE(Result) << Result.error().ToString();
+        auto Completion = Device.EndFrame();
+        ASSERT_TRUE(Completion);
+        ASSERT_TRUE(Device.WaitFinish(*Completion));
+        const std::array<Uint32, 4> Expected{73, 74, 75, 76};
+        EXPECT_TRUE(std::ranges::equal((*Readback)->TryRead(), std::as_bytes(std::span(Expected))));
+    };
+    Dispatch();
     EXPECT_TRUE(RHIRenderDevice::Destroy());
 }

@@ -1,0 +1,75 @@
+module;
+
+#undef NS_PRIVATE_IMPLEMENTATION
+#undef MTL_PRIVATE_IMPLEMENTATION
+#include <Metal/Metal.hpp>
+#include <spirv_cross/spirv_cross_c.h>
+
+module RHIMetal:Compute;
+
+import Core;
+import RHI;
+import Shader;
+import std;
+import :Resources;
+import :Shader;
+import :Bindings;
+
+namespace SoulEngine {
+
+/// @brief Immutable compute pipeline built on a worker and dispatched by the RHI thread.
+class MetalComputePipeline final : public RHIComputePipeline {
+  public:
+    /// @brief Adopt a compiled function and matching state.
+    MetalComputePipeline(StringView Name, MetalStage Stage, NS::SharedPtr<MTL::ComputePipelineState> State)
+        : RHIComputePipeline(String(Name)), m_Stage(std::move(Stage)), m_State(std::move(State)) {}
+
+    /// @brief Compile the compute entry point and validate the reflected group size.
+    [[nodiscard]] static auto Create(const RHIComputePipelineDesc& Desc, MTL::Device& Device, StringView Name)
+        -> std::expected<RHIRef<RHIComputePipeline>, ErrorMessage> {
+        if (!Desc.State.SpecializationConstants.empty())
+            return std::unexpected(ErrorMessage("Metal compute specialization is unsupported"));
+        auto        Pool    = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+        const auto& Program = Desc.Program;
+        auto        Stage   = CompileMetalStage(
+            Device, Program.Code, Program.ComputeEntryPointName, SpvExecutionModelGLCompute, Program.Reflection);
+        if (!Stage)
+            return std::unexpected(Stage.error().Append(String(Name)));
+        NS::Error* Error = nullptr;
+        auto       State = NS::TransferPtr(Device.newComputePipelineState(Stage->Function.get(), &Error));
+        if (!State)
+            return std::unexpected(
+                ErrorMessage(Error ? Error->localizedDescription()->utf8String() : "Metal compute pipeline failed"));
+        const auto Size = Stage->Threads;
+        if (Size.width * Size.height * Size.depth > State->maxTotalThreadsPerThreadgroup())
+            return std::unexpected(ErrorMessage("Metal compute threadgroup exceeds device limits"));
+        return PublishMetalResource<RHIComputePipeline>(
+            std::make_unique<MetalComputePipeline>(Name, std::move(*Stage), std::move(State)));
+    }
+
+    /// @brief Dispatch all workgroups in order with the pass bindings.
+    [[nodiscard]] auto Encode(MTL::CommandBuffer&          Command,
+                              const RHIComputePassPayload& Pass,
+                              MetalTextureHeap&            Heap) const -> std::expected<void, ErrorMessage> {
+        auto* Encoder = Command.computeCommandEncoder();
+        if (!Encoder)
+            return std::unexpected(ErrorMessage("Metal compute encoder unavailable"));
+        Encoder->setComputePipelineState(m_State.get());
+        auto Result = BindMetalStage<SpvExecutionModelGLCompute>(*Encoder, m_Stage, Pass.Bindings, Heap);
+        if (Result) {
+            for (const auto& Op : Pass.Commands.GetCommands()) {
+                const auto& Cmd = std::get<RHIDispatchCmd>(Op);
+                Encoder->dispatchThreadgroups(MTL::Size::Make(Cmd.GroupCountX, Cmd.GroupCountY, Cmd.GroupCountZ),
+                                              m_Stage.Threads);
+            }
+        }
+        Encoder->endEncoding();
+        return Result;
+    }
+
+  private:
+    MetalStage                               m_Stage;
+    NS::SharedPtr<MTL::ComputePipelineState> m_State;
+};
+
+} // namespace SoulEngine

@@ -4,6 +4,7 @@ module;
 #include <Metal/Metal.hpp>
 #include <QuartzCore/QuartzCore.hpp>
 #include <entt/entt.hpp>
+#include <magic_enum/magic_enum_flags.hpp>
 
 module RHIMetal;
 
@@ -14,6 +15,8 @@ import WindowSystem;
 import WindowSystem.Glfw;
 import :Resources;
 import :Blit;
+import :Bindings;
+import :Compute;
 import std;
 
 namespace SoulEngine {
@@ -63,6 +66,7 @@ struct MetalRenderDevice::NativeState {
     std::vector<std::function<void(MTL::BlitCommandEncoder&)>> Uploads;
 
     MetalBlitPipelines BlitPipelines;
+    MetalTextureHeap   Heap;
 
     // Render can wait on a slot concurrently with RHI publishing its next submission.
     std::mutex                                     Mutex;
@@ -187,6 +191,36 @@ auto MetalRenderDevice::UploadTexture(RHIRef<RHITexture> Texture, std::span<cons
     });
 }
 
+auto MetalRenderDevice::RegisterBindlessTextures(std::span<const RHIRef<RHITexture>> Textures)
+    -> std::expected<void, ErrorMessage> {
+    if (!m_State)
+        return std::unexpected(ErrorMessage("Metal device is inactive"));
+    for (const auto& Texture : Textures)
+        if (!Texture || Texture == m_State->BackBuffer ||
+            !magic_enum::enum_flags_test(Texture->GetUsage(), RHITextureUsage::Sampled))
+            return std::unexpected(ErrorMessage("Metal bindless textures must be ready and sampleable"));
+    return TaskGraph::Get().EnqueueFrameTask(
+        ThreadQueue::RHI,
+        [this, Images = std::vector(Textures.begin(), Textures.end())] { m_State->Heap.Register(Images); });
+}
+
+auto MetalRenderDevice::FindBindlessTextureIndex(const RHIRef<RHITexture>& Texture) const -> std::optional<Uint32> {
+    if (!m_State || !Texture)
+        return std::nullopt;
+    auto&            Heap = m_State->Heap;
+    std::scoped_lock Lock(Heap.Mutex);
+    if (const auto It = Heap.Indices.find(Texture->GetId()); It != Heap.Indices.end())
+        return It->second;
+    return std::nullopt;
+}
+
+auto MetalRenderDevice::CreateComputePipeline(StringView Name, const RHIComputePipelineDesc& Desc)
+    -> std::expected<RHIRef<RHIComputePipeline>, ErrorMessage> {
+    if (!m_State)
+        return std::unexpected(ErrorMessage("Metal device is inactive"));
+    return MetalComputePipeline::Create(Desc, *m_State->Device.get(), Name);
+}
+
 auto MetalRenderDevice::GetBackBuffer() const -> RHIRef<RHITexture> {
     return m_State ? m_State->BackBuffer : nullptr;
 }
@@ -252,6 +286,14 @@ auto MetalRenderDevice::Execute(RenderResult& Result) -> std::expected<void, Err
     };
     for (const auto& Graph : Result.PassGraphs) {
         for (const auto& Node : Graph.Nodes) {
+            if (const auto* Pass = std::get_if<RHIComputePassPayload>(&Node.Payload)) {
+                if (!Pass->Pipeline)
+                    return std::unexpected(ErrorMessage("Metal compute pipeline is unavailable"));
+                const auto& Pipeline = static_cast<const MetalComputePipeline&>(*Pass->Pipeline);
+                if (auto R = Pipeline.Encode(*m_State->Command.get(), *Pass, m_State->Heap); !R)
+                    return std::unexpected(R.error().Append(Node.Name));
+                continue;
+            }
             if (const auto* Transfer = std::get_if<RHITransferPassPayload>(&Node.Payload)) {
                 for (const auto& Command : Transfer->Commands.GetCommands()) {
                     const auto Encode = [&]<typename T>(const T& Op) -> std::expected<void, ErrorMessage> {

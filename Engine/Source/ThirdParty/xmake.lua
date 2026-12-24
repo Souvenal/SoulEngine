@@ -124,4 +124,5 @@ add_requireconfs("imgui-club.imgui", {
 
 if is_plat("macosx") then
     add_requires("metal-cpp 26")
+    add_requires("spirv-cross vulkan-sdk-1.4.350.0", {system = false})
 end
