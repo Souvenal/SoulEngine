@@ -9,6 +9,7 @@
 import Core;
 import RHI;
 import RHIMetal;
+import WindowSystem;
 import std;
 
 using namespace SoulEngine;
@@ -61,4 +62,44 @@ TEST(MetalDevice, ReadsBackGpuFill) {
     ASSERT_EQ(Command->status(), MTL::CommandBufferStatusCompleted);
     EXPECT_TRUE(std::all_of(Bytes, Bytes + Size, [](Uint8 Byte) -> bool { return Byte == 0xA5; }));
     EXPECT_TRUE(Device->Shutdown());
+}
+
+TEST(MetalDevice, PresentsWindowFrames) {
+    auto Window = CreateWindowSystem();
+    ASSERT_TRUE(Window) << Window.error().ToString();
+    auto Created = RHIRenderDevice::Create("Metal", Window->get());
+    ASSERT_TRUE(Created) << Created.error().ToString();
+    auto& Device = RHIRenderDevice::Get();
+
+    // Keep the packet alive until the last submission completes and release it before device teardown.
+    const auto ExerciseFrames = [&]() -> void {
+        auto Target = Device.GetBackBuffer();
+        ASSERT_TRUE(Target);
+        EXPECT_EQ(Target->GetWidth(), (*Window)->GetFramebufferExtent().Width);
+        EXPECT_EQ(Target->GetHeight(), (*Window)->GetFramebufferExtent().Height);
+        RenderResult Packet;
+        auto&        Node = Packet.PassGraphs.emplace_back().Nodes.emplace_back();
+        auto&        Pass = std::get<RHIGraphicsPassPayload>(Node.Payload);
+        Pass.Attachments.ColorAttachments.push_back(RHIColorAttachmentDesc{
+            .View       = {.Texture = Target, .Access = RHIAccess::Write, .Usage = RHITextureUsage::RenderTarget},
+            .ClearValue = std::array<Float32, 4>{0.04f, 0.25f, 0.65f, 1.0f}});
+        EXPECT_TRUE(Device.WaitFinish({}));
+        EXPECT_FALSE(Device.EndFrame());
+        EXPECT_FALSE(Device.WaitFinish({.Value = 1}));
+        for (Uint64 Index = 1; Index <= 6; ++Index) {
+            (void)(*Window)->Tick();
+            ASSERT_TRUE(Device.BeginFrame());
+            EXPECT_FALSE(Device.BeginFrame());
+            ASSERT_TRUE(Device.Tick());
+            ASSERT_TRUE(Device.Execute(Packet));
+            auto Completion = Device.EndFrame();
+            ASSERT_TRUE(Completion);
+            EXPECT_EQ(Completion->Value, Index);
+            EXPECT_TRUE(Device.WaitFinish(*Completion));
+            EXPECT_EQ(Target, Device.GetBackBuffer());
+        }
+        EXPECT_TRUE(Device.WaitFinish({.Value = 1}));
+    };
+    ExerciseFrames();
+    EXPECT_TRUE(RHIRenderDevice::Destroy());
 }
