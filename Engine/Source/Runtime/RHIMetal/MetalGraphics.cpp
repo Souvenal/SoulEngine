@@ -110,11 +110,15 @@ class MetalGraphicsPipeline final : public RHIGraphicsPipeline {
         auto        Pool  = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
         const auto& State = Desc.State;
         if (State.ColorAttachments.size() > 8 || State.Topology != RHIPrimitiveTopology::TriangleList ||
-            !State.SpecializationConstants.empty() || State.Rasterizer.LineWidth != 1)
+            State.Rasterizer.LineWidth != 1)
             return std::unexpected(ErrorMessage("Unsupported Metal graphics state"));
         const auto& Program = Desc.Program;
-        auto        Vertex  = CompileMetalStage(
-            Device, Program.Code, Program.VertexEntryPointName, SpvExecutionModelVertex, Program.Reflection);
+        auto        Vertex  = CompileMetalStage(Device,
+                                                Program.Code,
+                                                Program.VertexEntryPointName,
+                                                SpvExecutionModelVertex,
+                                                Program.Reflection,
+                                                State.SpecializationConstants);
         if (!Vertex)
             return std::unexpected(Vertex.error().Append(String(Name)));
         auto Fragment = CompileMetalStage(Device,
@@ -122,6 +126,7 @@ class MetalGraphicsPipeline final : public RHIGraphicsPipeline {
                                           Program.FragmentEntryPointName,
                                           SpvExecutionModelFragment,
                                           Program.Reflection,
+                                          State.SpecializationConstants,
                                           State.ColorAttachments);
         if (!Fragment)
             return std::unexpected(Fragment.error().Append(String(Name)));

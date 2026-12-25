@@ -1,3 +1,6 @@
+[SpecializationConstant]
+const uint ENTITY = 11;
+
 [shader("vertex")]
 float4 drawVertex(uint id : SV_VertexID) : SV_Position {
     float2 p = float2((id << 1) & 2, id & 2);
@@ -13,6 +16,6 @@ struct Pixel {
 Pixel drawPixel() {
     Pixel result;
     result.color = float3(0, 1, 0);
-    result.entity = 237;
+    result.entity = ENTITY;
     return result;
 }

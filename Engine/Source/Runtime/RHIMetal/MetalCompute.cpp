@@ -25,12 +25,14 @@ class MetalComputePipeline final : public RHIComputePipeline {
     /// @brief Compile the compute entry point and validate the reflected group size.
     [[nodiscard]] static auto Create(const RHIComputePipelineDesc& Desc, MTL::Device& Device, StringView Name)
         -> std::expected<RHIRef<RHIComputePipeline>, ErrorMessage> {
-        if (!Desc.State.SpecializationConstants.empty())
-            return std::unexpected(ErrorMessage("Metal compute specialization is unsupported"));
         auto        Pool    = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
         const auto& Program = Desc.Program;
-        auto        Stage   = CompileMetalStage(
-            Device, Program.Code, Program.ComputeEntryPointName, SpvExecutionModelGLCompute, Program.Reflection);
+        auto        Stage   = CompileMetalStage(Device,
+                                                Program.Code,
+                                                Program.ComputeEntryPointName,
+                                                SpvExecutionModelGLCompute,
+                                                Program.Reflection,
+                                                Desc.State.SpecializationConstants);
         if (!Stage)
             return std::unexpected(Stage.error().Append(String(Name)));
         NS::Error* Error = nullptr;

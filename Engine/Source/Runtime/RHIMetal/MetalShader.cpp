@@ -32,13 +32,44 @@ struct MetalStage {
     bool                                  IsBindless = false;
 };
 
+/// @brief Match the scalar representation copied by RHISpecializationConstant.
+[[nodiscard]] auto MetalConstantType(ShaderScalarType Type) -> MTL::DataType {
+    switch (Type) {
+    case ShaderScalarType::Bool:
+        return MTL::DataTypeBool;
+    case ShaderScalarType::Int8:
+        return MTL::DataTypeChar;
+    case ShaderScalarType::Uint8:
+        return MTL::DataTypeUChar;
+    case ShaderScalarType::Int16:
+        return MTL::DataTypeShort;
+    case ShaderScalarType::Uint16:
+        return MTL::DataTypeUShort;
+    case ShaderScalarType::Int32:
+        return MTL::DataTypeInt;
+    case ShaderScalarType::Uint32:
+        return MTL::DataTypeUInt;
+    case ShaderScalarType::Int64:
+        return MTL::DataTypeLong;
+    case ShaderScalarType::Uint64:
+        return MTL::DataTypeULong;
+    case ShaderScalarType::Float16:
+        return MTL::DataTypeHalf;
+    case ShaderScalarType::Float32:
+        return MTL::DataTypeFloat;
+    default:
+        return MTL::DataTypeNone;
+    }
+}
+
 /// @brief Translate the selected SPIR-V entry point and preserve the RHI parameter paths for encoding.
-[[nodiscard]] auto CompileMetalStage(MTL::Device&                             Device,
-                                     std::span<const Uint32>                  Code,
-                                     const String&                            Entry,
-                                     SpvExecutionModel                        Model,
-                                     const ShaderReflection&                  Reflection,
-                                     std::span<const RHIColorAttachmentState> Colors = {})
+[[nodiscard]] auto CompileMetalStage(MTL::Device&                               Device,
+                                     std::span<const Uint32>                    Code,
+                                     const String&                              Entry,
+                                     SpvExecutionModel                          Model,
+                                     const ShaderReflection&                    Reflection,
+                                     std::span<const RHISpecializationConstant> Overrides,
+                                     std::span<const RHIColorAttachmentState>   Colors = {})
     -> std::expected<MetalStage, ErrorMessage> {
     if (Code.empty() || Entry.empty())
         return std::unexpected(ErrorMessage("Missing Metal shader code or entry point"));
@@ -161,10 +192,30 @@ struct MetalStage {
     if (!Library)
         return std::unexpected(ErrorMessage(Format(
             "Metal compile '{}': {}", Entry, Error ? Error->localizedDescription()->utf8String() : "unknown error")));
-    const auto* Name = spvc_compiler_get_cleansed_entry_point_name(Compiler, Entry.c_str(), Model);
-    Stage.Function   = NS::TransferPtr(Library->newFunction(NS::String::string(Name, NS::UTF8StringEncoding)));
+    const auto* Name         = spvc_compiler_get_cleansed_entry_point_name(Compiler, Entry.c_str(), Model);
+    auto*       FunctionName = NS::String::string(Name, NS::UTF8StringEncoding);
+    if (Reflection.SpecializationConstants.empty() && Overrides.empty()) {
+        Stage.Function = NS::TransferPtr(Library->newFunction(FunctionName));
+    } else {
+        // Even with no overrides, specialize with an empty value set to apply the shader defaults.
+        auto                       Values = NS::TransferPtr(MTL::FunctionConstantValues::alloc()->init());
+        std::unordered_set<Uint32> Assigned;
+        for (const auto& Value : Overrides) {
+            const auto Path     = Value.GetParameterPath();
+            const auto Constant = Reflection.FindSpecializationConstant(Path);
+            const auto Type     = MetalConstantType(Value.GetScalarType());
+            if (!Constant || Constant->get().ScalarType != Value.GetScalarType() || Type == MTL::DataTypeNone ||
+                !Assigned.insert(Constant->get().ConstantId).second)
+                return std::unexpected(ErrorMessage(Format("Invalid Metal function constant '{}'", Path)));
+            Values->setConstantValue(Value.GetBytes().data(), Type, Constant->get().ConstantId);
+        }
+        Stage.Function = NS::TransferPtr(Library->newFunction(FunctionName, Values.get(), &Error));
+    }
     if (!Stage.Function)
-        return std::unexpected(ErrorMessage(Format("Metal function '{}' missing", Entry)));
+        return std::unexpected(
+            ErrorMessage(Format("Metal function '{}': {}",
+                                Entry,
+                                Error ? Error->localizedDescription()->utf8String() : "missing entry point")));
     return Stage;
 }
 

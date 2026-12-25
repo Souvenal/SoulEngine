@@ -272,7 +272,8 @@ TEST(MetalDevice, DrawsIndirectWithDepthAndTwoTargets) {
             "Draw",
             {.Program = std::move(*Program),
              .State   = {.ColorAttachments = {{.Format = RHIFormat::B8G8R8A8_UNORM}, {.Format = RHIFormat::R32_UINT}},
-                         .DepthFormat      = RHIFormat::D32_SFLOAT}});
+                         .DepthFormat      = RHIFormat::D32_SFLOAT,
+                         .SpecializationConstants = {{"ENTITY", Uint32{237}}}}});
         ASSERT_TRUE(Pipeline) << Pipeline.error().ToString();
         auto Color  = Device.CreateTexture("Color",
                                            {.Format      = RHIFormat::B8G8R8A8_UNORM,
