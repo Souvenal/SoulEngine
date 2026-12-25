@@ -21,11 +21,17 @@ constexpr Uint32 MetalPushSlot   = 29;
 
 /// @brief Keep the native function and only the bindings consumed by this entry point.
 struct MetalStage {
-    NS::SharedPtr<MTL::Function>       Function;
-    std::unordered_map<String, Uint32> Slots;
-    std::vector<ShaderPushConstant>    Push;
-    MTL::Size                          Threads    = {};
-    bool                               IsBindless = false;
+    /// @brief Each reflected array owns a contiguous range in one Metal resource namespace.
+    struct SlotRange {
+        Uint32             First;
+        Uint32             Count;
+        ShaderResourceType Type;
+    };
+    NS::SharedPtr<MTL::Function>          Function;
+    std::unordered_map<String, SlotRange> Slots;
+    std::vector<ShaderPushConstant>       Push;
+    MTL::Size                             Threads    = {};
+    bool                                  IsBindless = false;
 };
 
 /// @brief Translate the selected SPIR-V entry point and preserve the RHI parameter paths for encoding.
@@ -129,7 +135,7 @@ struct MetalStage {
                     ErrorMessage(Format("Metal slot limit exceeded for '{}'", Binding.ParameterPath)));
             if (!Map(Set.SetIndex, Binding.BindingIndex, Slot, Binding.ArrayCount))
                 return Failure();
-            Stage.Slots.emplace(Binding.ParameterPath, Slot);
+            Stage.Slots.emplace(Binding.ParameterPath, MetalStage::SlotRange{Slot, Binding.ArrayCount, Binding.Type});
             Slot += Binding.ArrayCount;
         }
     }

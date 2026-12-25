@@ -237,6 +237,17 @@ TEST(MetalDevice, DispatchesReflectedCompute) {
         ASSERT_TRUE(Device.WaitFinish(*Completion));
         const std::array<Uint32, 4> Expected{73, 74, 75, 76};
         EXPECT_TRUE(std::ranges::equal((*Readback)->TryRead(), std::as_bytes(std::span(Expected))));
+
+        // Binding a second element of a scalar texture must never overwrite an adjacent slot.
+        auto& Bindings = std::get<RHIComputePassPayload>(Graph.Nodes.front().Payload).Bindings;
+        Bindings.SetTexture(
+            "data.output", {.Texture = *Image, .Access = RHIAccess::Write, .Usage = RHITextureUsage::Storage}, 1);
+        ASSERT_TRUE(Device.BeginFrame());
+        ASSERT_TRUE(Device.Tick());
+        EXPECT_FALSE(Device.Execute(Packet));
+        auto Rejected = Device.EndFrame();
+        ASSERT_TRUE(Rejected);
+        ASSERT_TRUE(Device.WaitFinish(*Rejected));
     };
     Dispatch();
     EXPECT_TRUE(RHIRenderDevice::Destroy());

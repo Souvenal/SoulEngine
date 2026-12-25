@@ -67,18 +67,22 @@ BindMetalStage(T& Encoder, const MetalStage& Stage, const RHIShaderBindings& Bin
         if (It == Stage.Slots.end())
             continue;
         const auto& View = Resource.View;
-        if (!View.Buffer || View.Offset >= View.Buffer->GetSize())
+        if ((It->second.Type != ShaderResourceType::ConstantBuffer &&
+             It->second.Type != ShaderResourceType::StorageBuffer) ||
+            Resource.ArrayIndex >= It->second.Count || !View.Buffer || View.Offset >= View.Buffer->GetSize())
             return std::unexpected(ErrorMessage(Format("Invalid Metal buffer '{}'", Resource.ParameterPath)));
-        BindBuffer(static_cast<MetalBuffer&>(*View.Buffer).GetBuffer(), View.Offset, It->second + Resource.ArrayIndex);
+        BindBuffer(
+            static_cast<MetalBuffer&>(*View.Buffer).GetBuffer(), View.Offset, It->second.First + Resource.ArrayIndex);
     }
     for (const auto& Resource : Bindings.GetTextures()) {
         const auto It = Stage.Slots.find(Resource.ParameterPath);
         if (It == Stage.Slots.end())
             continue;
-        if (!Resource.View.Texture)
+        if (It->second.Type != ShaderResourceType::Texture || Resource.ArrayIndex >= It->second.Count ||
+            !Resource.View.Texture)
             return std::unexpected(ErrorMessage(Format("Invalid Metal texture '{}'", Resource.ParameterPath)));
         auto*      Texture = static_cast<MetalTexture&>(*Resource.View.Texture).GetTexture();
-        const auto Slot    = It->second + Resource.ArrayIndex;
+        const auto Slot    = It->second.First + Resource.ArrayIndex;
         if constexpr (Model == SpvExecutionModelVertex)
             Encoder.setVertexTexture(Texture, Slot);
         else if constexpr (Model == SpvExecutionModelFragment)
@@ -90,10 +94,11 @@ BindMetalStage(T& Encoder, const MetalStage& Stage, const RHIShaderBindings& Bin
         const auto It = Stage.Slots.find(Resource.ParameterPath);
         if (It == Stage.Slots.end())
             continue;
-        if (!Resource.View.Sampler)
+        if (It->second.Type != ShaderResourceType::Sampler || Resource.ArrayIndex >= It->second.Count ||
+            !Resource.View.Sampler)
             return std::unexpected(ErrorMessage(Format("Invalid Metal sampler '{}'", Resource.ParameterPath)));
         auto*      Sampler = static_cast<MetalSampler&>(*Resource.View.Sampler).GetSampler();
-        const auto Slot    = It->second + Resource.ArrayIndex;
+        const auto Slot    = It->second.First + Resource.ArrayIndex;
         if constexpr (Model == SpvExecutionModelVertex)
             Encoder.setVertexSamplerState(Sampler, Slot);
         else if constexpr (Model == SpvExecutionModelFragment)
