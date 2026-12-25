@@ -1,6 +1,41 @@
-# macOS Vulkan Driver Setup
+# macOS graphics setup
 
-Soul Engine uses Vulkan for graphics rendering on macOS. There are currently two available Vulkan ICDs (Installable Client Drivers) on the platform: **MoltenVK** and **KosmicKrisp**. Both map the Vulkan API down to Apple Metal, but they differ significantly in architecture, spec conformance, and future direction.
+Vulkan is the default backend. To use native Metal, configure the engine before launching it. The Vulkan driver instructions below apply only to Vulkan.
+
+## Native Metal
+
+Edit the existing sections in `Engine/Configs/SoulEngine.toml`. If the file is missing, copy `SoulEngine.example.toml` from the same directory first.
+
+```toml
+[Render]
+RHI = "Metal"
+DefaultRenderer = "Raster"
+FramesInFlight = 2
+
+[Render.Raster]
+VertexInputDirect = false
+
+[Application]
+Name = "Sponza"
+```
+
+Run these commands from the repository root after the [initial build setup](../../README.md#build--run). The GPU tests create a window and require a graphical session.
+
+```sh
+xmake build -y SoulEngine
+MTL_DEBUG_LAYER=1 xmake test --group=RHIMetal
+MTL_DEBUG_LAYER=1 xmake run SoulEngine
+```
+
+With the Sponza assets installed, check that the courtyard, textured geometry and editor overlay appear. Resize the window and select a mesh. Restart with `VertexInputDirect = true` to compare direct indexed draws against the default vertex pulling path.
+
+On macOS, xmake resolves [metal-cpp](https://developer.apple.com/metal/cpp/) from xrepo and builds the [ImGui Metal backend](https://github.com/ocornut/imgui/blob/v1.92.9b/backends/imgui_impl_metal.mm). [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) translates the engine's Slang-generated SPIR-V to Metal Shading Language at pipeline creation. The native backend supports one to three frames in flight.
+
+The experimental path has been tested on Apple M4. It supports raster and compute passes. The current ray-generation, miss and closest-hit shaders require a separate Metal implementation. Selecting `RayTracing` fails during renderer attachment. Pipeline specialization uses Metal function constants. Double-precision overrides are unsupported.
+
+## Vulkan drivers
+
+There are currently two available Vulkan ICDs (Installable Client Drivers) on the platform: **MoltenVK** and **KosmicKrisp**. Both map the Vulkan API down to Apple Metal, but they differ significantly in architecture, spec conformance, and future direction.
 
 ---
 
