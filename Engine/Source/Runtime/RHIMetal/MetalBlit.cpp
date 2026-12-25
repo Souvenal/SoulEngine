@@ -1,7 +1,5 @@
 module;
 
-#undef NS_PRIVATE_IMPLEMENTATION
-#undef MTL_PRIVATE_IMPLEMENTATION
 #include <Metal/Metal.hpp>
 
 module RHIMetal:Blit;

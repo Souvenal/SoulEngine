@@ -1,7 +1,5 @@
 module;
 
-#undef NS_PRIVATE_IMPLEMENTATION
-#undef MTL_PRIVATE_IMPLEMENTATION
 #include <Metal/Metal.hpp>
 #include <magic_enum/magic_enum_flags.hpp>
 
