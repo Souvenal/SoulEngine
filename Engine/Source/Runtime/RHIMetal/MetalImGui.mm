@@ -22,8 +22,8 @@ auto PrepareMetalImGui(ImDrawData* Data, MTL::RenderPassDescriptor* Pass) -> MTL
         for (auto* Texture : *Data->Textures)
             if (Texture->Status != ImTextureStatus_OK)
                 ImGui_ImplMetal_UpdateTexture(Texture);
-    auto Context  = ImGui_ImplMetal_GetBackendData()->SharedMetalContext;
-    auto Key      = Context.framebufferDescriptor;
+    auto                       Context  = ImGui_ImplMetal_GetBackendData()->SharedMetalContext;
+    auto                       Key      = Context.framebufferDescriptor;
     id<MTLRenderPipelineState> Pipeline = Context.renderPipelineStateCache[Key];
     if (!Pipeline) {
         Pipeline = [Context renderPipelineStateForFramebufferDescriptor:Key

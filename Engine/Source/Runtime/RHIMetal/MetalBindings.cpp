@@ -32,7 +32,7 @@ struct MetalTextureHeap {
         }
     }
 
-    /// @brief Slot zero is the null handle. Committed commands retain earlier table versions.
+    /// @brief Slot zero is the null handle. Frame slots retain earlier table versions.
     [[nodiscard]] auto Prepare(MTL::Device& Device) -> std::expected<void, ErrorMessage> {
         if (Table)
             return {};
@@ -88,14 +88,16 @@ struct MetalTextureHeap {
             return std::unexpected(ErrorMessage(Format("Invalid Metal sampler '{}'", Resource.ParameterPath)));
         auto*      Sampler = static_cast<MetalSampler&>(*Resource.View.Sampler).GetSampler();
         const auto Slot    = It->second.First + Resource.ArrayIndex;
+        Frame.Samplers.emplace_back(NS::RetainPtr(Sampler));
         Table.setSamplerState(Sampler->gpuResourceID(), Slot);
     }
     if (Stage.IsBindless) {
         if (auto R = Heap.Prepare(*Frame.Command->device()); !R)
             return R;
         BindBuffer(Heap.Table.get(), 0, MetalHeapSlot);
-        for (const auto& Image : Heap.Images)
-            Frame.Use(static_cast<MetalTexture&>(*Image).GetTexture());
+        // The heap only grows. Register its new suffix once per frame across all shader stages.
+        for (; Frame.ResidentTextures < Heap.Images.size(); ++Frame.ResidentTextures)
+            Frame.Use(static_cast<MetalTexture&>(*Heap.Images[Frame.ResidentTextures]).GetTexture());
     }
     if (!Stage.Push.empty()) {
         std::vector<std::byte> Data;

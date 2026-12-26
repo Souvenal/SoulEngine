@@ -202,9 +202,9 @@ auto MetalGraphicsPipeline::Encode(MetalFrame&                   Frame,
     for (Uint32 I = 0; I < m_State.ColorAttachments.size(); ++I)
         if (Pass.Attachments.ColorAttachments[I].View.Texture->GetFormat() != m_State.ColorAttachments[I].Format)
             return std::unexpected(ErrorMessage("Metal attachment format differs from pipeline state"));
-    Encoder.setRenderPipelineState(m_Pipeline.get());
+    Encoder.setRenderPipelineState(Frame.Use(m_Pipeline.get()));
     if (m_Depth)
-        Encoder.setDepthStencilState(m_Depth.get());
+        Encoder.setDepthStencilState(Frame.DepthStates.emplace_back(m_Depth).get());
     Encoder.setFrontFacingWinding(MTL::WindingCounterClockwise);
     Encoder.setCullMode(m_State.Rasterizer.CullMode ? MTL::CullModeBack : MTL::CullModeNone);
     Encoder.setTriangleFillMode(m_State.Rasterizer.FillMode ? MTL::TriangleFillModeFill : MTL::TriangleFillModeLines);

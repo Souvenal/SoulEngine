@@ -311,6 +311,9 @@ auto MetalRenderDevice::BeginFrame() -> std::expected<void, ErrorMessage> {
     auto& Frame = State.Slots[GetCurrentFrameIndex()];
     Frame.Residency->removeAllAllocations();
     Frame.Resources.clear();
+    Frame.Samplers.clear();
+    Frame.DepthStates.clear();
+    Frame.ResidentTextures = 0;
     Frame.Allocator->reset();
     Frame.Feedback   = std::make_shared<std::promise<bool>>();
     Frame.Completion = Frame.Feedback->get_future().share();
@@ -339,8 +342,14 @@ auto MetalRenderDevice::Tick() -> std::expected<void, ErrorMessage> {
         if (!Encoder)
             return std::unexpected(ErrorMessage("Metal upload encoder unavailable"));
         SynchronizeMetal(*Encoder, MTL::StageBlit);
-        for (const auto& Upload : m_State->Uploads)
+        bool First = true;
+        for (const auto& Upload : m_State->Uploads) {
+            // Two uploads can target the same allocation in one tick.
+            if (!First)
+                Encoder->barrierAfterEncoderStages(MTL::StageBlit, MTL::StageBlit, MTL4::VisibilityOptionDevice);
+            First = false;
             Upload(*m_State->Active, *Encoder);
+        }
         Encoder->endEncoding();
         m_State->Uploads.clear();
     }
@@ -628,6 +637,12 @@ auto MetalRenderDevice::Shutdown() -> std::expected<void, ErrorMessage> {
     if (!m_State)
         return {};
 
+    // Resolve any recorded readbacks before discarding an unfinished frame.
+    if (auto* Frame = m_State->Active) {
+        Frame->Command->endCommandBuffer();
+        Frame->Feedback->set_value(false);
+        m_State->Active = nullptr;
+    }
     auto Result = WaitIdle();
     if (m_State->IsImGuiInitialized)
         ImGui_ImplMetal_Shutdown();

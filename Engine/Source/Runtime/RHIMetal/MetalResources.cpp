@@ -12,13 +12,16 @@ namespace SoulEngine {
 
 /// @brief RHI reuses each slot after receiving feedback for its previous submission.
 struct MetalFrame {
-    NS::SharedPtr<MTL4::CommandAllocator>     Allocator;
-    NS::SharedPtr<MTL4::CommandBuffer>        Command;
-    NS::SharedPtr<MTL::ResidencySet>          Residency;
-    NS::SharedPtr<MTL4::ArgumentTable>        Vertex, Fragment, Compute;
-    std::vector<NS::SharedPtr<MTL::Resource>> Resources;
-    SPtr<std::promise<bool>>                  Feedback;
-    std::shared_future<bool>                  Completion;
+    NS::SharedPtr<MTL4::CommandAllocator>              Allocator;
+    NS::SharedPtr<MTL4::CommandBuffer>                 Command;
+    NS::SharedPtr<MTL::ResidencySet>                   Residency;
+    NS::SharedPtr<MTL4::ArgumentTable>                 Vertex, Fragment, Compute;
+    std::vector<NS::SharedPtr<MTL::Allocation>>        Resources;
+    std::vector<NS::SharedPtr<MTL::SamplerState>>      Samplers;
+    std::vector<NS::SharedPtr<MTL::DepthStencilState>> DepthStates;
+    Uint64                                             ResidentTextures = 0;
+    SPtr<std::promise<bool>>                           Feedback;
+    std::shared_future<bool>                           Completion;
 
     /// @brief Keep GPU addresses valid until submission completes.
     template <typename T>

@@ -118,6 +118,23 @@ TEST(MetalDevice, PresentsWindowFrames) {
             const std::vector<std::byte> BGRA{std::byte{166}, std::byte{64}, std::byte{10}, std::byte{255}};
             EXPECT_EQ((*Readback)->TryRead(), BGRA);
         }
+        // Recycle every allocator without waiting on each individual submission. The previous
+        // readback must remain visible while the next copy is still being recorded.
+        auto& Attachment = std::get<RHIGraphicsPassPayload>(Packet.PassGraphs.front().Nodes.front().Payload)
+                               .Attachments.ColorAttachments.front();
+        for (Uint64 Index = 7; Index <= 14; ++Index) {
+            Attachment.ClearValue = std::array<Float32, 4>{Index % 2 ? 1.f : 0.f, 0.f, 0.f, 1.f};
+            ASSERT_TRUE(Device.BeginFrame());
+            ASSERT_TRUE(Device.Tick());
+            ASSERT_TRUE(Device.Execute(Packet));
+            EXPECT_FALSE((*Readback)->TryRead().empty());
+            auto Submitted = Device.EndFrame();
+            ASSERT_TRUE(Submitted);
+            EXPECT_EQ(Submitted->Value, Index);
+        }
+        ASSERT_TRUE(Device.WaitIdle());
+        EXPECT_EQ((*Readback)->TryRead(),
+                  (std::vector<std::byte>{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{255}}));
         EXPECT_TRUE(Device.WaitFinish({.Value = 1}));
     };
     ExerciseFrames();

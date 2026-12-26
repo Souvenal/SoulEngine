@@ -54,7 +54,7 @@ class MetalComputePipeline final : public RHIComputePipeline {
         if (!Encoder)
             return std::unexpected(ErrorMessage("Metal compute encoder unavailable"));
         SynchronizeMetal(*Encoder, MTL::StageDispatch);
-        Encoder->setComputePipelineState(m_State.get());
+        Encoder->setComputePipelineState(Frame.Use(m_State.get()));
         auto Result = BindMetalStage(Frame, *Frame.Compute.get(), m_Stage, Pass.Bindings, Heap);
         if (Result) {
             Encoder->setArgumentTable(Frame.Compute.get());
