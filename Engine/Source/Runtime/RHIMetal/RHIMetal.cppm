@@ -6,7 +6,7 @@ import WindowSystem;
 import std;
 
 extern "C++" {
-namespace MTL {
+namespace MTL4 {
 class CommandQueue;
 }
 }
@@ -25,7 +25,7 @@ export class MetalRenderDevice final : public RHIRenderDevice {
     /// @brief Identify this backend independently of device initialization.
     [[nodiscard]] auto GetBackendType() const -> RHIBackendType override;
     /// @brief Borrow the native queue for encoding while initialized, or return null when inactive.
-    [[nodiscard]] auto GetCommandQueue() const -> MTL::CommandQueue*;
+    [[nodiscard]] auto GetCommandQueue() const -> MTL4::CommandQueue*;
     /// @brief Allocate buffer storage for a persistent or transient handle.
     [[nodiscard]] auto CreateBuffer(StringView Name, const RHIBufferDesc& Desc)
         -> std::expected<RHIRef<RHIBuffer>, ErrorMessage> override;

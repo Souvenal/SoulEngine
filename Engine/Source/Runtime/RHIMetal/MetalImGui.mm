@@ -15,16 +15,23 @@ auto InitializeMetalImGui(MTL::Device* Device) -> bool {
     return false;
 }
 
-auto RenderMetalImGui(ImDrawData* DrawData, MTL::CommandBuffer* Command, MTL::RenderPassDescriptor* Pass) -> bool {
+auto PrepareMetalImGui(ImDrawData* Data, MTL::RenderPassDescriptor* Pass) -> MTL::RenderPipelineState* {
     auto Descriptor = (__bridge MTLRenderPassDescriptor*)Pass;
-    auto Buffer     = (__bridge id<MTLCommandBuffer>)Command;
     ImGui_ImplMetal_NewFrame(Descriptor);
-    auto Encoder = [Buffer renderCommandEncoderWithDescriptor:Descriptor];
-    if (!Encoder)
-        return false;
-    ImGui_ImplMetal_RenderDrawData(DrawData, Buffer, Encoder);
-    [Encoder endEncoding];
-    return true;
+    if (Data->Textures)
+        for (auto* Texture : *Data->Textures)
+            if (Texture->Status != ImTextureStatus_OK)
+                ImGui_ImplMetal_UpdateTexture(Texture);
+    auto Context  = ImGui_ImplMetal_GetBackendData()->SharedMetalContext;
+    auto Key      = Context.framebufferDescriptor;
+    id<MTLRenderPipelineState> Pipeline = Context.renderPipelineStateCache[Key];
+    if (!Pipeline) {
+        Pipeline = [Context renderPipelineStateForFramebufferDescriptor:Key
+                                                                 device:Descriptor.colorAttachments[0].texture.device];
+        if (Pipeline)
+            Context.renderPipelineStateCache[Key] = Pipeline;
+    }
+    return (__bridge MTL::RenderPipelineState*)Pipeline;
 }
 
 } // namespace SoulEngine

@@ -55,13 +55,12 @@ TEST(MetalDevice, ReadsBackGpuFill) {
 
     auto* Native = Queue->device();
     ASSERT_TRUE(Native->supportsFamily(MTL::GPUFamilyMetal4));
-    auto MetalQueue = NS::TransferPtr(Native->newMTL4CommandQueue());
-    auto Allocator  = NS::TransferPtr(Native->newCommandAllocator());
-    auto Command    = NS::TransferPtr(Native->newCommandBuffer());
-    auto Desc       = NS::TransferPtr(MTL::ResidencySetDescriptor::alloc()->init());
-    auto Set        = NS::TransferPtr(Native->newResidencySet(Desc.get(), nullptr));
-    auto Done       = NS::TransferPtr(Native->newSharedEvent());
-    ASSERT_TRUE(MetalQueue && Allocator && Command && Set && Done);
+
+    auto Allocator = NS::TransferPtr(Native->newCommandAllocator());
+    auto Command   = NS::TransferPtr(Native->newCommandBuffer());
+    auto Desc      = NS::TransferPtr(MTL::ResidencySetDescriptor::alloc()->init());
+    auto Set       = NS::TransferPtr(Native->newResidencySet(Desc.get(), nullptr));
+    ASSERT_TRUE(Allocator && Command && Set);
     Set->addAllocation(Buffer.get());
     Set->commit();
     Command->beginCommandBuffer(Allocator.get());
@@ -72,9 +71,8 @@ TEST(MetalDevice, ReadsBackGpuFill) {
     Blit->endEncoding();
     Command->endCommandBuffer();
     auto* Recorded = Command.get();
-    MetalQueue->commit(&Recorded, 1);
-    MetalQueue->signalEvent(Done.get(), 1);
-    ASSERT_TRUE(Done->waitUntilSignaledValue(1, 10000));
+    Queue->commit(&Recorded, 1);
+    ASSERT_TRUE(Device->WaitIdle());
     EXPECT_TRUE(std::all_of(Bytes, Bytes + Size, [](Uint8 Byte) -> bool { return Byte == 0xA5; }));
     EXPECT_TRUE(Device->Shutdown());
 }

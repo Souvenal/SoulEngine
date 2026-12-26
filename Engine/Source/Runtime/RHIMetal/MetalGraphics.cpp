@@ -177,7 +177,8 @@ class MetalGraphicsPipeline final : public RHIGraphicsPipeline {
     }
 
     /// @brief Bind the pass resources and execute draws against the selected attachments.
-    [[nodiscard]] auto Encode(MTL::RenderCommandEncoder&    Encoder,
+    [[nodiscard]] auto Encode(MetalFrame&                   Frame,
+                              MTL4::RenderCommandEncoder&   Encoder,
                               const RHIGraphicsPassPayload& Pass,
                               const RHIBarrierList&         Prologue,
                               MetalTextureHeap&             Heap) const -> std::expected<void, ErrorMessage>;
@@ -190,7 +191,8 @@ class MetalGraphicsPipeline final : public RHIGraphicsPipeline {
     RHIGraphicsPipelineState                m_State;
 };
 
-auto MetalGraphicsPipeline::Encode(MTL::RenderCommandEncoder&    Encoder,
+auto MetalGraphicsPipeline::Encode(MetalFrame&                   Frame,
+                                   MTL4::RenderCommandEncoder&   Encoder,
                                    const RHIGraphicsPassPayload& Pass,
                                    const RHIBarrierList&         Prologue,
                                    MetalTextureHeap&             Heap) const -> std::expected<void, ErrorMessage> {
@@ -211,13 +213,14 @@ auto MetalGraphicsPipeline::Encode(MTL::RenderCommandEncoder&    Encoder,
     for (const auto& Transition : Prologue.Buffers) {
         const auto& Buffer = Transition.View.Buffer;
         if (Buffer && Buffer->GetDeviceAddress())
-            Encoder.useResource(static_cast<MetalBuffer&>(*Buffer).GetBuffer(), MTL::ResourceUsageRead);
+            Frame.Use(static_cast<MetalBuffer&>(*Buffer).GetBuffer());
     }
-    if (auto R = BindMetalStage<SpvExecutionModelVertex>(Encoder, m_Vertex, Pass.Bindings, Heap); !R)
+    if (auto R = BindMetalStage(Frame, *Frame.Vertex.get(), m_Vertex, Pass.Bindings, Heap); !R)
         return R;
-    if (auto R = BindMetalStage<SpvExecutionModelFragment>(Encoder, m_Fragment, Pass.Bindings, Heap); !R)
+    if (auto R = BindMetalStage(Frame, *Frame.Fragment.get(), m_Fragment, Pass.Bindings, Heap); !R)
         return R;
-
+    Encoder.setArgumentTable(Frame.Vertex.get(), MTL::RenderStageVertex);
+    Encoder.setArgumentTable(Frame.Fragment.get(), MTL::RenderStageFragment);
     RHIBufferView Indices;
     for (const auto& Op : Pass.Commands.GetCommands()) {
         const auto Visit = [&]<typename T>(const T& Cmd) -> std::expected<void, ErrorMessage> {
@@ -234,8 +237,9 @@ auto MetalGraphicsPipeline::Encode(MTL::RenderCommandEncoder&    Encoder,
                     const auto& View = Cmd.VertexBuffers[I];
                     if (!View.Buffer || View.Offset >= View.Buffer->GetSize())
                         return std::unexpected(ErrorMessage("Invalid Metal vertex stream"));
-                    Encoder.setVertexBuffer(
-                        static_cast<MetalBuffer&>(*View.Buffer).GetBuffer(), View.Offset, MetalVertexBase + I);
+                    Frame.Vertex->setAddress(
+                        Frame.Use(static_cast<MetalBuffer&>(*View.Buffer).GetBuffer())->gpuAddress() + View.Offset,
+                        MetalVertexBase + I);
                 }
             } else if constexpr (std::same_as<T, RHIBindIndexBufferCmd>) {
                 Indices = Cmd.Indices;
@@ -248,14 +252,16 @@ auto MetalGraphicsPipeline::Encode(MTL::RenderCommandEncoder&    Encoder,
                     Start + Uint64(Cmd.IndexCount) * 4 >
                         std::min(Indices.Range, Indices.Buffer->GetSize() - Indices.Offset))
                     return std::unexpected(ErrorMessage("Invalid Metal index range"));
-                Encoder.drawIndexedPrimitives(MTL::PrimitiveTypeTriangle,
-                                              Cmd.IndexCount,
-                                              MTL::IndexTypeUInt32,
-                                              static_cast<MetalBuffer&>(*Indices.Buffer).GetBuffer(),
-                                              Indices.Offset + Start,
-                                              Cmd.InstanceCount,
-                                              Cmd.VertexOffset,
-                                              Cmd.FirstInstance);
+                Encoder.drawIndexedPrimitives(
+                    MTL::PrimitiveTypeTriangle,
+                    Cmd.IndexCount,
+                    MTL::IndexTypeUInt32,
+                    Frame.Use(static_cast<MetalBuffer&>(*Indices.Buffer).GetBuffer())->gpuAddress() + Indices.Offset +
+                        Start,
+                    Uint64(Cmd.IndexCount) * 4,
+                    Cmd.InstanceCount,
+                    Cmd.VertexOffset,
+                    Cmd.FirstInstance);
             } else if constexpr (std::same_as<T, RHIDrawIndirectCmd> || std::same_as<T, RHIDrawIndexedIndirectCmd>) {
                 const auto&    Args = Cmd.Arguments;
                 constexpr auto Size = std::same_as<T, RHIDrawIndirectCmd> ? sizeof(RHIDrawIndirectArgs)
@@ -264,20 +270,21 @@ auto MetalGraphicsPipeline::Encode(MTL::RenderCommandEncoder&    Encoder,
                     (Cmd.DrawCount && Uint64(Cmd.DrawCount - 1) * Cmd.Stride + Size >
                                           std::min(Args.Range, Args.Buffer->GetSize() - Args.Offset)))
                     return std::unexpected(ErrorMessage("Invalid Metal indirect arguments"));
-                auto* Buffer = static_cast<MetalBuffer&>(*Args.Buffer).GetBuffer();
+                auto* Buffer = Frame.Use(static_cast<MetalBuffer&>(*Args.Buffer).GetBuffer());
                 for (Uint32 I = 0; I < Cmd.DrawCount; ++I) {
                     const auto Offset = Args.Offset + Uint64(I) * Cmd.Stride;
                     if constexpr (std::same_as<T, RHIDrawIndirectCmd>)
-                        Encoder.drawPrimitives(MTL::PrimitiveTypeTriangle, Buffer, Offset);
+                        Encoder.drawPrimitives(MTL::PrimitiveTypeTriangle, Buffer->gpuAddress() + Offset);
                     else {
                         if (!Indices.Buffer || Indices.Offset >= Indices.Buffer->GetSize())
                             return std::unexpected(ErrorMessage("Invalid Metal index buffer"));
-                        Encoder.drawIndexedPrimitives(MTL::PrimitiveTypeTriangle,
-                                                      MTL::IndexTypeUInt32,
-                                                      static_cast<MetalBuffer&>(*Indices.Buffer).GetBuffer(),
-                                                      Indices.Offset,
-                                                      Buffer,
-                                                      Offset);
+                        Encoder.drawIndexedPrimitives(
+                            MTL::PrimitiveTypeTriangle,
+                            MTL::IndexTypeUInt32,
+                            Frame.Use(static_cast<MetalBuffer&>(*Indices.Buffer).GetBuffer())->gpuAddress() +
+                                Indices.Offset,
+                            std::min(Indices.Range, Indices.Buffer->GetSize() - Indices.Offset),
+                            Buffer->gpuAddress() + Offset);
                     }
                 }
             } else {

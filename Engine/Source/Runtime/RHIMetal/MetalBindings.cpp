@@ -48,17 +48,13 @@ struct MetalTextureHeap {
 };
 
 /// @brief Apply the SPIRV-Cross slot mapping for a single stage, ignoring paths used only by other stages.
-template <SpvExecutionModel Model, typename T>
-[[nodiscard]] auto
-BindMetalStage(T& Encoder, const MetalStage& Stage, const RHIShaderBindings& Bindings, MetalTextureHeap& Heap)
-    -> std::expected<void, ErrorMessage> {
+[[nodiscard]] auto BindMetalStage(MetalFrame&              Frame,
+                                  MTL4::ArgumentTable&     Table,
+                                  const MetalStage&        Stage,
+                                  const RHIShaderBindings& Bindings,
+                                  MetalTextureHeap&        Heap) -> std::expected<void, ErrorMessage> {
     const auto BindBuffer = [&](MTL::Buffer* Buffer, Uint64 Offset, Uint32 Slot) -> void {
-        if constexpr (Model == SpvExecutionModelVertex)
-            Encoder.setVertexBuffer(Buffer, Offset, Slot);
-        else if constexpr (Model == SpvExecutionModelFragment)
-            Encoder.setFragmentBuffer(Buffer, Offset, Slot);
-        else
-            Encoder.setBuffer(Buffer, Offset, Slot);
+        Table.setAddress(Frame.Use(Buffer)->gpuAddress() + Offset, Slot);
     };
     for (const auto& Resource : Bindings.GetBuffers()) {
         const auto It = Stage.Slots.find(Resource.ParameterPath);
@@ -81,12 +77,7 @@ BindMetalStage(T& Encoder, const MetalStage& Stage, const RHIShaderBindings& Bin
             return std::unexpected(ErrorMessage(Format("Invalid Metal texture '{}'", Resource.ParameterPath)));
         auto*      Texture = static_cast<MetalTexture&>(*Resource.View.Texture).GetTexture();
         const auto Slot    = It->second.First + Resource.ArrayIndex;
-        if constexpr (Model == SpvExecutionModelVertex)
-            Encoder.setVertexTexture(Texture, Slot);
-        else if constexpr (Model == SpvExecutionModelFragment)
-            Encoder.setFragmentTexture(Texture, Slot);
-        else
-            Encoder.setTexture(Texture, Slot);
+        Table.setTexture(Frame.Use(Texture)->gpuResourceID(), Slot);
     }
     for (const auto& Resource : Bindings.GetSamplers()) {
         const auto It = Stage.Slots.find(Resource.ParameterPath);
@@ -97,19 +88,14 @@ BindMetalStage(T& Encoder, const MetalStage& Stage, const RHIShaderBindings& Bin
             return std::unexpected(ErrorMessage(Format("Invalid Metal sampler '{}'", Resource.ParameterPath)));
         auto*      Sampler = static_cast<MetalSampler&>(*Resource.View.Sampler).GetSampler();
         const auto Slot    = It->second.First + Resource.ArrayIndex;
-        if constexpr (Model == SpvExecutionModelVertex)
-            Encoder.setVertexSamplerState(Sampler, Slot);
-        else if constexpr (Model == SpvExecutionModelFragment)
-            Encoder.setFragmentSamplerState(Sampler, Slot);
-        else
-            Encoder.setSamplerState(Sampler, Slot);
+        Table.setSamplerState(Sampler->gpuResourceID(), Slot);
     }
     if (Stage.IsBindless) {
-        if (auto R = Heap.Prepare(*Encoder.device()); !R)
+        if (auto R = Heap.Prepare(*Frame.Command->device()); !R)
             return R;
         BindBuffer(Heap.Table.get(), 0, MetalHeapSlot);
         for (const auto& Image : Heap.Images)
-            Encoder.useResource(static_cast<MetalTexture&>(*Image).GetTexture(), MTL::ResourceUsageRead);
+            Frame.Use(static_cast<MetalTexture&>(*Image).GetTexture());
     }
     if (!Stage.Push.empty()) {
         std::vector<std::byte> Data;
@@ -122,12 +108,8 @@ BindMetalStage(T& Encoder, const MetalStage& Stage, const RHIShaderBindings& Bin
             Data.resize(std::max<std::size_t>(Data.size(), Field.Offset + Field.Size));
             std::memcpy(Data.data() + Field.Offset, It->Data.data(), Field.Size);
         }
-        if constexpr (Model == SpvExecutionModelVertex)
-            Encoder.setVertexBytes(Data.data(), Data.size(), MetalPushSlot);
-        else if constexpr (Model == SpvExecutionModelFragment)
-            Encoder.setFragmentBytes(Data.data(), Data.size(), MetalPushSlot);
-        else
-            Encoder.setBytes(Data.data(), Data.size(), MetalPushSlot);
+        if (!Frame.SetBytes(Table, MetalPushSlot, Data.data(), Data.size()))
+            return std::unexpected(ErrorMessage("Metal push allocation failed"));
     }
     return {};
 }

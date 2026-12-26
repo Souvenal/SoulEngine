@@ -7,6 +7,7 @@ module RHIMetal:Blit;
 import Core;
 import RHI;
 import std;
+import :Resources;
 
 namespace SoulEngine {
 
@@ -52,11 +53,9 @@ using MetalBlitPipelines = std::unordered_map<MTL::PixelFormat, NS::SharedPtr<MT
 
 /// @brief Resolve the destination at encoding time against the actual drawable or mip size.
 template <typename T>
-[[nodiscard]] auto EncodeMetalBlit(MTL::CommandBuffer& Command,
-                                   MetalBlitPipelines& Pipelines,
-                                   MTL::Texture&       Source,
-                                   MTL::Texture&       Target,
-                                   const T&            Blit) -> std::expected<void, ErrorMessage> {
+[[nodiscard]] auto EncodeMetalBlit(
+    MetalFrame& Frame, MetalBlitPipelines& Pipelines, MTL::Texture& Source, MTL::Texture& Target, const T& Blit)
+    -> std::expected<void, ErrorMessage> {
     const auto SrcMip = Blit.Source.Range.BaseMipLevel;
     const auto DstMip = Blit.Target.Range.BaseMipLevel;
     if (&Source == &Target || SrcMip >= Source.mipmapLevelCount() || DstMip >= Target.mipmapLevelCount())
@@ -87,22 +86,26 @@ template <typename T>
 
     auto& Pipeline = Pipelines[Target.pixelFormat()];
     if (!Pipeline) {
-        auto Created = CreateBlitPipeline(*Command.device(), Target.pixelFormat());
+        auto Created = CreateBlitPipeline(*Frame.Command->device(), Target.pixelFormat());
         if (!Created)
             return std::unexpected(Created.error().Append("Metal blit pipeline creation failed"));
         Pipeline = std::move(*Created);
     }
     // Preserve pixels outside a partial blit. Full coverage can discard previous contents.
-    auto* Desc  = MTL::RenderPassDescriptor::renderPassDescriptor();
+    auto  Desc  = NS::TransferPtr(MTL4::RenderPassDescriptor::alloc()->init());
     auto* Color = Desc->colorAttachments()->object(0);
-    Color->setTexture(&Target);
+    Color->setTexture(Frame.Use(&Target));
     Color->setLevel(DstMip);
     const bool Full = Pixels.MinX == 0 && Pixels.MinY == 0 && Pixels.MaxX == Width && Pixels.MaxY == Height;
     Color->setLoadAction(Full ? MTL::LoadActionDontCare : MTL::LoadActionLoad);
     Color->setStoreAction(MTL::StoreActionStore);
-    auto* Encoder = Command.renderCommandEncoder(Desc);
+    Frame.Fragment->setTexture(Frame.Use(&Source)->gpuResourceID(), 0);
+    if (!Frame.SetBytes(*Frame.Fragment.get(), 0, &SrcMip, sizeof(SrcMip)))
+        return std::unexpected(ErrorMessage("Metal blit constants unavailable"));
+    auto* Encoder = Frame.Command->renderCommandEncoder(Desc.get());
     if (!Encoder)
         return std::unexpected(ErrorMessage("Failed to create Metal blit render encoder"));
+    SynchronizeMetal(*Encoder, MTL::StageFragment);
     Encoder->setRenderPipelineState(Pipeline.get());
     Encoder->setViewport(MTL::Viewport{Float64(Pixels.MinX),
                                        Float64(Pixels.MinY),
@@ -110,8 +113,7 @@ template <typename T>
                                        Float64(Pixels.MaxY - Pixels.MinY),
                                        0,
                                        1});
-    Encoder->setFragmentTexture(&Source, 0);
-    Encoder->setFragmentBytes(&SrcMip, sizeof(SrcMip), 0);
+    Encoder->setArgumentTable(Frame.Fragment.get(), MTL::RenderStageFragment);
     Encoder->drawPrimitives(MTL::PrimitiveTypeTriangle, NS::UInteger{0}, 3);
     Encoder->endEncoding();
     return {};

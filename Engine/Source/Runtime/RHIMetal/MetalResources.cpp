@@ -10,6 +10,40 @@ import std;
 
 namespace SoulEngine {
 
+/// @brief RHI reuses each slot after receiving feedback for its previous submission.
+struct MetalFrame {
+    NS::SharedPtr<MTL4::CommandAllocator>     Allocator;
+    NS::SharedPtr<MTL4::CommandBuffer>        Command;
+    NS::SharedPtr<MTL::ResidencySet>          Residency;
+    NS::SharedPtr<MTL4::ArgumentTable>        Vertex, Fragment, Compute;
+    std::vector<NS::SharedPtr<MTL::Resource>> Resources;
+    SPtr<std::promise<bool>>                  Feedback;
+    std::shared_future<bool>                  Completion;
+
+    /// @brief Keep GPU addresses valid until submission completes.
+    template <typename T>
+    auto Use(T* Resource) -> T* {
+        Residency->addAllocation(Resource);
+        Resources.emplace_back(NS::RetainPtr(Resource));
+        return Resource;
+    }
+
+    /// @brief Snapshot inline constants into GPU-addressable storage.
+    [[nodiscard]] auto SetBytes(MTL4::ArgumentTable& Table, Uint32 Slot, const void* Data, Uint64 Size) -> bool {
+        auto Buffer = NS::TransferPtr(Command->device()->newBuffer(Data, Size, MTL::ResourceStorageModeShared));
+        if (!Buffer)
+            return false;
+        Table.setAddress(Use(Buffer.get())->gpuAddress(), Slot);
+        return true;
+    }
+};
+
+/// @brief Order consumers against previous work on the same queue, including earlier frames.
+auto SynchronizeMetal(MTL4::CommandEncoder& Encoder, MTL::Stages Consumers) -> void {
+    const auto Producers = MTL::StageBlit | MTL::StageDispatch | MTL::StageVertex | MTL::StageFragment;
+    Encoder.barrierAfterQueueStages(Producers, Consumers, MTL4::VisibilityOptionDevice);
+}
+
 /// @brief Pair the Metal storage format with the byte stride of a tightly packed texel.
 struct MetalFormat {
     MTL::PixelFormat Format = MTL::PixelFormatInvalid;
@@ -127,7 +161,9 @@ class MetalReadback final : public RHIReadback {
         for (Uint32 Age = 0; Age < m_Slots.size(); ++Age) {
             const auto  Index = (m_Next + m_Slots.size() - 1 - Age) % m_Slots.size();
             const auto& Slot  = m_Slots[Index];
-            if (Slot.Command && Slot.Command->status() == MTL::CommandBufferStatusCompleted) {
+            if (Slot.Completion.valid() &&
+                Slot.Completion.wait_for(std::chrono::seconds(0)) == std::future_status::ready &&
+                Slot.Completion.get()) {
                 const auto* Bytes = static_cast<const std::byte*>(m_Buffer->contents()) + Index * Stride(GetSize());
                 return {Bytes, Bytes + Slot.Bytes};
             }
@@ -136,7 +172,7 @@ class MetalReadback final : public RHIReadback {
     }
 
     /// @brief Record a tightly packed copy and associate the destination with its submission.
-    [[nodiscard]] auto Encode(MTL::CommandBuffer* Command, MTL::Texture* Source, const RHIReadbackTextureCmd& Copy)
+    [[nodiscard]] auto Encode(MetalFrame& Frame, MTL::Texture* Source, const RHIReadbackTextureCmd& Copy)
         -> std::expected<void, ErrorMessage> {
         if (!Copy.SrcWidth || !Copy.SrcHeight || Uint64(Copy.SrcX) + Copy.SrcWidth > Source->width() ||
             Uint64(Copy.SrcY) + Copy.SrcHeight > Source->height())
@@ -146,29 +182,31 @@ class MetalReadback final : public RHIReadback {
         if (!Bytes || Bytes > GetSize())
             return std::unexpected(ErrorMessage("Metal readback exceeds slot capacity"));
         std::scoped_lock Lock(m_Mutex);
-        if (m_Slots[(m_Next + m_Slots.size() - 1) % m_Slots.size()].Command.get() == Command)
+        if (m_Slots[(m_Next + m_Slots.size() - 1) % m_Slots.size()].Feedback.lock() == Frame.Feedback)
             return std::unexpected(ErrorMessage("Metal readback already written in this frame"));
-        auto* Encoder = Command->blitCommandEncoder();
+        auto* Encoder = Frame.Command->computeCommandEncoder();
         if (!Encoder)
             return std::unexpected(ErrorMessage("Metal readback encoder unavailable"));
-        Encoder->copyFromTexture(Source,
+        SynchronizeMetal(*Encoder, MTL::StageBlit);
+        Encoder->copyFromTexture(Frame.Use(Source),
                                  0,
                                  0,
                                  MTL::Origin::Make(Copy.SrcX, Copy.SrcY, 0),
                                  MTL::Size::Make(Copy.SrcWidth, Copy.SrcHeight, 1),
-                                 m_Buffer.get(),
+                                 Frame.Use(m_Buffer.get()),
                                  m_Next * Stride(GetSize()),
                                  Row,
                                  0);
         Encoder->endEncoding();
-        m_Slots[m_Next] = {.Command = NS::RetainPtr(Command), .Bytes = Bytes};
+        m_Slots[m_Next] = {.Feedback = Frame.Feedback, .Completion = Frame.Completion, .Bytes = Bytes};
         m_Next          = (m_Next + 1) % m_Slots.size();
         return {};
     }
 
   private:
     struct Slot {
-        NS::SharedPtr<MTL::CommandBuffer> Command;
+        std::weak_ptr<std::promise<bool>> Feedback;
+        std::shared_future<bool>          Completion;
         Uint64                            Bytes = 0;
     };
     NS::SharedPtr<MTL::Buffer> m_Buffer;

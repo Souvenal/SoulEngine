@@ -48,16 +48,22 @@ class MetalComputePipeline final : public RHIComputePipeline {
     }
 
     /// @brief Dispatch all workgroups in order with the pass bindings.
-    [[nodiscard]] auto Encode(MTL::CommandBuffer&          Command,
-                              const RHIComputePassPayload& Pass,
-                              MetalTextureHeap&            Heap) const -> std::expected<void, ErrorMessage> {
-        auto* Encoder = Command.computeCommandEncoder();
+    [[nodiscard]] auto Encode(MetalFrame& Frame, const RHIComputePassPayload& Pass, MetalTextureHeap& Heap) const
+        -> std::expected<void, ErrorMessage> {
+        auto* Encoder = Frame.Command->computeCommandEncoder();
         if (!Encoder)
             return std::unexpected(ErrorMessage("Metal compute encoder unavailable"));
+        SynchronizeMetal(*Encoder, MTL::StageDispatch);
         Encoder->setComputePipelineState(m_State.get());
-        auto Result = BindMetalStage<SpvExecutionModelGLCompute>(*Encoder, m_Stage, Pass.Bindings, Heap);
+        auto Result = BindMetalStage(Frame, *Frame.Compute.get(), m_Stage, Pass.Bindings, Heap);
         if (Result) {
+            Encoder->setArgumentTable(Frame.Compute.get());
+            bool First = true;
             for (const auto& Op : Pass.Commands.GetCommands()) {
+                if (!First)
+                    Encoder->barrierAfterEncoderStages(
+                        MTL::StageDispatch, MTL::StageDispatch, MTL4::VisibilityOptionDevice);
+                First           = false;
                 const auto& Cmd = std::get<RHIDispatchCmd>(Op);
                 Encoder->dispatchThreadgroups(MTL::Size::Make(Cmd.GroupCountX, Cmd.GroupCountY, Cmd.GroupCountZ),
                                               m_Stage.Threads);
