@@ -99,6 +99,8 @@ add_requires("spdlog[std_format,noexcept]")
 -- {configs = {shared = true, glfw_include = "vulkan"}}
 -- glfw is very small, and suitable for static linking.
 add_requires("glfw")
+-- GLFW declares OpenGL as optional. We use GLFW_NO_API, so keep OpenGL out of the engine's link flags.
+add_requireconfs("glfw.opengl", {private = true})
 
 add_requires("hlslpp")
 
