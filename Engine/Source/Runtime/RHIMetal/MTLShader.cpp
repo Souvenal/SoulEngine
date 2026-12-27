@@ -3,34 +3,14 @@ module;
 #include <Metal/Metal.hpp>
 #include <spirv_cross/spirv_cross_c.h>
 
-module RHIMetal.RenderDevice:Shader;
+module RHIMetal.Shader;
 
 import Core;
-import Shader;
 import RHI;
 import std;
+import Shader;
 
 namespace SoulEngine {
-
-/// @brief Reserve separate buffer ranges for reflected resources, vertex streams and implicit arguments.
-constexpr Uint32 MetalVertexBase = 20;
-constexpr Uint32 MetalHeapSlot   = 28;
-constexpr Uint32 MetalPushSlot   = 29;
-
-/// @brief Keep the native function and only the bindings consumed by this entry point.
-struct MetalStage {
-    /// @brief Each reflected array owns a contiguous range in one Metal resource namespace.
-    struct SlotRange {
-        Uint32             First;
-        Uint32             Count;
-        ShaderResourceType Type;
-    };
-    NS::SharedPtr<MTL::Function>          Function;
-    std::unordered_map<String, SlotRange> Slots;
-    std::vector<ShaderPushConstant>       Push;
-    MTL::Size                             Threads    = {};
-    bool                                  IsBindless = false;
-};
 
 /// @brief Match the scalar representation copied by RHISpecializationConstant.
 [[nodiscard]] auto MetalConstantType(ShaderScalarType Type) -> MTL::DataType {
@@ -62,15 +42,28 @@ struct MetalStage {
     }
 }
 
-/// @brief Translate the selected SPIR-V entry point and preserve the RHI parameter paths for encoding.
 [[nodiscard]] auto CompileMetalStage(MTL::Device&                               Device,
                                      std::span<const Uint32>                    Code,
                                      const String&                              Entry,
-                                     SpvExecutionModel                          Model,
+                                     ShaderStage                                Kind,
                                      const ShaderReflection&                    Reflection,
                                      std::span<const RHISpecializationConstant> Overrides,
-                                     std::span<const RHIColorAttachmentState>   Colors = {})
+                                     std::span<const RHIColorAttachmentState>   Colors)
     -> std::expected<MetalStage, ErrorMessage> {
+    SpvExecutionModel Model;
+    switch (Kind) {
+    case ShaderStage::Vertex:
+        Model = SpvExecutionModelVertex;
+        break;
+    case ShaderStage::Fragment:
+        Model = SpvExecutionModelFragment;
+        break;
+    case ShaderStage::Compute:
+        Model = SpvExecutionModelGLCompute;
+        break;
+    default:
+        return std::unexpected(ErrorMessage("Unsupported Metal shader stage"));
+    }
     if (Code.empty() || Entry.empty())
         return std::unexpected(ErrorMessage("Missing Metal shader code or entry point"));
 

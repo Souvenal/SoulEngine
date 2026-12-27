@@ -30,10 +30,9 @@ import RHIMetal.Texture;
 import RHIMetal.Sampler;
 import RHIMetal.Readback;
 import RHIMetal.Context;
-import :Blit;
-import :Bindings;
-import :Compute;
-import :Graphics;
+import RHIMetal.Binding;
+import RHIMetal.Pipeline;
+import RHIMetal.Command;
 import std;
 
 namespace SoulEngine {
@@ -425,112 +424,13 @@ auto MetalRenderDevice::Tick() -> std::expected<void, ErrorMessage> {
 auto MetalRenderDevice::Execute(RenderResult& Result) -> std::expected<void, ErrorMessage> {
     if (!m_State || !m_State->Active)
         return std::unexpected(ErrorMessage("Metal Execute requires an active frame"));
-    auto&      Frame   = *m_State->Active;
-    auto       Pool    = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
-    const auto Resolve = [this](const RHIRef<RHITexture>& Ref) -> MTL::Texture* {
-        if (Ref == m_State->BackBuffer)
-            return m_State->Drawable ? m_State->Drawable->texture() : nullptr;
-        return static_cast<MetalTexture&>(*Ref).GetTexture();
-    };
-    for (const auto& Graph : Result.PassGraphs) {
-        for (const auto& Node : Graph.Nodes) {
-            if (const auto* Pass = std::get_if<RHIComputePassPayload>(&Node.Payload)) {
-                if (!Pass->Pipeline)
-                    return std::unexpected(ErrorMessage("Metal compute pipeline is unavailable"));
-                const auto& Pipeline = static_cast<const MetalComputePipeline&>(*Pass->Pipeline);
-                if (auto R = Pipeline.Encode(Frame, *Pass, m_State->Heap); !R)
-                    return std::unexpected(R.error().Append(Node.Name));
-                continue;
-            }
-            if (const auto* Transfer = std::get_if<RHITransferPassPayload>(&Node.Payload)) {
-                for (const auto& Command : Transfer->Commands.GetCommands()) {
-                    const auto Encode = [&]<typename T>(const T& Op) -> std::expected<void, ErrorMessage> {
-                        if constexpr (std::same_as<T, RHIReadbackTextureCmd> || std::same_as<T, RHIBlitCmd> ||
-                                      std::same_as<T, RHIBlitNormalizedCmd>) {
-                            if (!Op.Source || !Op.Target)
-                                return std::unexpected(ErrorMessage("Metal transfer resources must be ready"));
-                            if constexpr (std::same_as<T, RHIReadbackTextureCmd>) {
-                                if (auto* Source = Resolve(Op.Source))
-                                    return static_cast<MetalReadback&>(*Op.Target).Encode(Frame, Source, Op);
-                            } else {
-                                auto* Source = Resolve(Op.Source.Texture);
-                                auto* Target = Resolve(Op.Target.Texture);
-                                if (Source && Target)
-                                    return EncodeMetalBlit(Frame, m_State->BlitPipelines, *Source, *Target, Op);
-                            }
-                            return {};
-                        } else {
-                            return std::unexpected(ErrorMessage("Invalid Metal transfer command"));
-                        }
-                    };
-                    if (auto R = std::visit(Encode, Command); !R)
-                        return std::unexpected(R.error().Append(Node.Name));
-                }
-                continue;
-            }
-            const auto* Pass = std::get_if<RHIGraphicsPassPayload>(&Node.Payload);
-            if (!Pass)
-                return std::unexpected(ErrorMessage(Format("Unsupported Metal pass '{}'", Node.Name)));
-            if (!Pass->Pipeline && !Pass->Commands.GetCommands().empty())
-                return std::unexpected(ErrorMessage("Metal draw requires a ready graphics pipeline"));
-            const auto& Targets = Pass->Attachments;
-            if (Targets.ColorAttachments.size() > 8 || (Targets.ColorAttachments.empty() && !Targets.DepthAttachment))
-                return std::unexpected(ErrorMessage("Invalid Metal attachment count"));
-            auto Desc          = NS::TransferPtr(MTL4::RenderPassDescriptor::alloc()->init());
-            bool IsUnavailable = false;
-            for (Uint32 I = 0; I < Targets.ColorAttachments.size(); ++I) {
-                const auto& Target = Targets.ColorAttachments[I];
-                if (!Target.View.Texture || Target.View.Range.BaseMipLevel >= Target.View.Texture->GetMipLevelCount())
-                    return std::unexpected(ErrorMessage("Invalid Metal color attachment"));
-                auto* Image = Resolve(Target.View.Texture);
-                if (!Image) {
-                    IsUnavailable = true;
-                    break;
-                }
-                auto* Attachment = Desc->colorAttachments()->object(I);
-                Attachment->setTexture(Frame.Use(Image));
-                Attachment->setLevel(Target.View.Range.BaseMipLevel);
-                Attachment->setLoadAction(Target.Clear ? MTL::LoadActionClear : MTL::LoadActionLoad);
-                Attachment->setStoreAction(MTL::StoreActionStore);
-                if (Target.Clear) {
-                    if (std::holds_alternative<std::monostate>(Target.ClearValue))
-                        return std::unexpected(ErrorMessage("Missing Metal color clear value"));
-                    std::visit(
-                        [Attachment]<typename T>(const T& Color) -> void {
-                            if constexpr (!std::same_as<T, std::monostate>)
-                                Attachment->setClearColor(
-                                    MTL::ClearColor::Make(Color[0], Color[1], Color[2], Color[3]));
-                        },
-                        Target.ClearValue);
-                }
-            }
-            // Skip presentation work when the window temporarily has no drawable.
-            if (IsUnavailable)
-                continue;
-            if (const auto& Depth = Targets.DepthAttachment) {
-                if (!Depth->View.Texture || Depth->View.Texture == m_State->BackBuffer ||
-                    Depth->View.Range.BaseMipLevel >= Depth->View.Texture->GetMipLevelCount())
-                    return std::unexpected(ErrorMessage("Invalid Metal depth attachment"));
-                auto* Attachment = Desc->depthAttachment();
-                Attachment->setTexture(Frame.Use(Resolve(Depth->View.Texture)));
-                Attachment->setLevel(Depth->View.Range.BaseMipLevel);
-                Attachment->setLoadAction(Depth->Clear ? MTL::LoadActionClear : MTL::LoadActionLoad);
-                Attachment->setStoreAction(MTL::StoreActionStore);
-                Attachment->setClearDepth(Depth->ClearValue.Depth);
-            }
-            auto* Encoder = Frame.Command->renderCommandEncoder(Desc.get());
-            if (!Encoder)
-                return std::unexpected(ErrorMessage("Failed to begin Metal render pass"));
-            SynchronizeMetal(*Encoder, MTL::StageVertex | MTL::StageFragment);
-            std::expected<void, ErrorMessage> Encoded;
-            if (Pass->Pipeline)
-                Encoded = static_cast<const MetalGraphicsPipeline&>(*Pass->Pipeline)
-                              .Encode(Frame, *Encoder, *Pass, Node.Prologue, m_State->Heap);
-            Encoder->endEncoding();
-            if (!Encoded)
-                return std::unexpected(Encoded.error().Append(Node.Name));
-        }
-    }
+    auto& Frame    = *m_State->Active;
+    auto  Pool     = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+    auto* Drawable = m_State->Drawable ? m_State->Drawable->texture() : nullptr;
+    if (auto R = EncodeMetalCommands(
+            Frame, Result.PassGraphs, m_State->Heap, m_State->BlitPipelines, m_State->BackBuffer, Drawable);
+        !R)
+        return R;
     if (const auto& Overlay = Result.ImGuiPresentationOverlay) {
         if (!m_State->IsImGuiInitialized || !Overlay->Snapshot || !Overlay->TextureQueue || !Overlay->TextureMutex)
             return std::unexpected(ErrorMessage("Incomplete Metal ImGui presentation state"));

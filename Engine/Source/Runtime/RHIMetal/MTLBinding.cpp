@@ -1,56 +1,44 @@
 module;
 
 #include <Metal/Metal.hpp>
-#include <spirv_cross/spirv_cross_c.h>
 
-module RHIMetal.RenderDevice:Bindings;
+module RHIMetal.Binding;
 
 import Core;
-import Shader;
 import RHI;
 import std;
-import :Shader;
+import Shader;
+import RHIMetal.Shader;
 import RHIMetal.FrameContext;
-import RHIMetal.Texture;
 import RHIMetal.Buffer;
 import RHIMetal.Sampler;
+import RHIMetal.Texture;
 
 namespace SoulEngine {
 
-/// @brief Hold device-wide descriptor indices and immutable GPU snapshots across frame submissions.
-struct MetalTextureHeap {
-    std::mutex                         Mutex;
-    std::unordered_map<Uint64, Uint32> Indices;
-    std::vector<RHIRef<RHITexture>>    Images;
-    NS::SharedPtr<MTL::Buffer>         Table;
-
-    /// @brief Append new sampled textures on RHI and invalidate the cached table on growth.
-    auto Register(std::span<const RHIRef<RHITexture>> Textures) -> void {
-        std::scoped_lock Lock(Mutex);
-        for (const auto& Texture : Textures) {
-            if (Indices.emplace(Texture->GetId(), Images.size() + 1).second) {
-                Images.push_back(Texture);
-                Table.reset();
-            }
+auto MetalTextureHeap::Register(std::span<const RHIRef<RHITexture>> Textures) -> void {
+    std::scoped_lock Lock(Mutex);
+    for (const auto& Texture : Textures) {
+        if (Indices.emplace(Texture->GetId(), Images.size() + 1).second) {
+            Images.push_back(Texture);
+            Table.reset();
         }
     }
+}
 
-    /// @brief Slot zero is the null handle. Frame slots retain earlier table versions.
-    [[nodiscard]] auto Prepare(MTL::Device& Device) -> std::expected<void, ErrorMessage> {
-        if (Table)
-            return {};
-        std::vector<MTL::ResourceID> Ids(1);
-        for (const auto& Image : Images)
-            Ids.push_back(static_cast<MetalTexture&>(*Image).GetTexture()->gpuResourceID());
-        Table = NS::TransferPtr(
-            Device.newBuffer(Ids.data(), Ids.size() * sizeof(MTL::ResourceID), MTL::ResourceStorageModeShared));
-        if (!Table)
-            return std::unexpected(ErrorMessage("Failed to allocate Metal texture heap"));
+auto MetalTextureHeap::Prepare(MTL::Device& Device) -> std::expected<void, ErrorMessage> {
+    if (Table)
         return {};
-    }
-};
+    std::vector<MTL::ResourceID> Ids(1);
+    for (const auto& Image : Images)
+        Ids.push_back(static_cast<MetalTexture&>(*Image).GetTexture()->gpuResourceID());
+    Table = NS::TransferPtr(
+        Device.newBuffer(Ids.data(), Ids.size() * sizeof(MTL::ResourceID), MTL::ResourceStorageModeShared));
+    if (!Table)
+        return std::unexpected(ErrorMessage("Failed to allocate Metal texture heap"));
+    return {};
+}
 
-/// @brief Apply the SPIRV-Cross slot mapping for a single stage, ignoring paths used only by other stages.
 [[nodiscard]] auto BindMetalStage(MetalFrameContext&       Frame,
                                   MTL4::ArgumentTable&     Table,
                                   const MetalStage&        Stage,
