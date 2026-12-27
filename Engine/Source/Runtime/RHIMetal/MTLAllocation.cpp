@@ -3,7 +3,7 @@ module;
 #include <Metal/Metal.hpp>
 #include <magic_enum/magic_enum_flags.hpp>
 
-module RHIMetal;
+module RHIMetal.RenderDevice;
 
 import Core;
 import RHI;

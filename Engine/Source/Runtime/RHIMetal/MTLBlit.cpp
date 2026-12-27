@@ -2,7 +2,7 @@ module;
 
 #include <Metal/Metal.hpp>
 
-module RHIMetal:Blit;
+module RHIMetal.RenderDevice:Blit;
 
 import Core;
 import RHI;

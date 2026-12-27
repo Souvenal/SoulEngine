@@ -4,8 +4,8 @@ module;
 #define MTL_PRIVATE_IMPLEMENTATION
 #define CA_PRIVATE_IMPLEMENTATION
 
-#include "MetalWindow.h"
-#include "MetalImGui.h"
+#include "MTLWindow.h"
+#include "MTLImGui.h"
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #define IMGUI_IMPL_METAL_CPP
@@ -16,7 +16,7 @@ module;
 #include <entt/entt.hpp>
 #include <magic_enum/magic_enum_flags.hpp>
 
-module RHIMetal;
+module RHIMetal.RenderDevice;
 
 import Core;
 import TaskGraph;

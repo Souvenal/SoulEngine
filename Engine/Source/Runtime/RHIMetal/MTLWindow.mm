@@ -1,4 +1,4 @@
-#include "MetalWindow.h"
+#include "MTLWindow.h"
 
 #define GLFW_EXPOSE_NATIVE_COCOA
 #include <GLFW/glfw3.h>

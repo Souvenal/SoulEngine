@@ -3,7 +3,7 @@ module;
 #include <Metal/Metal.hpp>
 #include <spirv_cross/spirv_cross_c.h>
 
-module RHIMetal:Compute;
+module RHIMetal.RenderDevice:Compute;
 
 import Core;
 import RHI;

@@ -9,6 +9,7 @@
 import Core;
 import RHI;
 import RHIMetal;
+import RHIMetal.RenderDevice;
 import WindowSystem;
 import TaskGraph;
 import ShaderCompiler;

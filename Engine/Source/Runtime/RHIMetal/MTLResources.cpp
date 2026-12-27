@@ -2,7 +2,7 @@ module;
 
 #include <Metal/Metal.hpp>
 
-module RHIMetal:Resources;
+module RHIMetal.RenderDevice:Resources;
 
 import Core;
 import RHI;

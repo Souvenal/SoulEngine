@@ -1,7 +1,7 @@
 target("ImGuiMetal")
     set_kind("static")
     add_packages("imgui", "imgui-metal")
-    add_files("MetalImGui.mm")
+    add_files("MTLImGui.mm")
     add_mxxflags("-fobjc-arc")
     add_frameworks("Metal", "QuartzCore", "AppKit")
 
@@ -15,7 +15,7 @@ soul_module("RHIMetal", {
 })
 
 target("RHIMetal.Impl")
-    -- Emit metal-cpp's implementation once in RHIMetal.cpp, independent of the number of partitions.
+    -- Emit metal-cpp's implementation once in MTLRenderDevice.cpp, independent of the number of partitions.
     add_packages("metal-cpp", {defines = {}})
-    add_files("MetalWindow.mm")
+    add_files("MTLWindow.mm")
     add_frameworks("QuartzCore", "AppKit")

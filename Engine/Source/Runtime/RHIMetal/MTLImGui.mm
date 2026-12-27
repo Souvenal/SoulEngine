@@ -1,4 +1,4 @@
-#include "MetalImGui.h"
+#include "MTLImGui.h"
 
 // Compile the upstream Objective-C++ implementation under ARC in this translation unit.
 #include <imgui_impl_metal.mm>
