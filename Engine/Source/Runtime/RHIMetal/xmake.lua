@@ -1,3 +1,10 @@
+target("MetalCpp")
+    set_kind("static")
+
+    add_packages("metal-cpp", {defines = {}})
+    add_files("MetalCpp.cpp")
+    add_frameworks("Metal", "QuartzCore", "Foundation")
+
 target("ImGuiMetal")
     set_kind("static")
     add_packages("imgui", "imgui-metal")
@@ -6,19 +13,16 @@ target("ImGuiMetal")
     add_frameworks("Metal", "QuartzCore", "AppKit")
 
 soul_module("RHIMetal", {
-    deps = {"RHI", "WindowSystem", "Shader"},
+    deps = {"RHI", "WindowSystem", "Shader", "MetalCpp"},
+    packages = {"metal-cpp"},
     impl = {
-        deps = {"Core", "RHI", "WindowSystem", "TaskGraph", "Shader", "ImGuiMetal"},
-        packages = {"glfw", "entt", "magic_enum", "spirv-cross", "imgui", "imgui-club", "imgui-metal"},
+        deps = {"Core", "RHI", "WindowSystem", "TaskGraph", "Shader", "ImGuiMetal", "MetalCpp"},
+        packages = {"glfw", "entt", "magic_enum", "spirv-cross", "imgui", "imgui-club", "imgui-metal", "metal-cpp"},
     },
     tests = {additional_deps = {"TaskGraph", "ShaderCompiler"}, additional_packages = {"metal-cpp", "slang"}, rpath_packages = {"slang"}},
 })
 
-target("RHIMetal")
-    add_packages("metal-cpp", {defines = {}})
-
 target("RHIMetal.Impl")
-    -- Emit metal-cpp's implementation once in MTLRenderDevice.cpp, independent of the number of modules.
-    add_packages("metal-cpp", {defines = {}})
+    add_deps("MetalCpp")
     add_files("MTLWindow.mm")
     add_frameworks("QuartzCore", "AppKit")
