@@ -1,8 +1,3 @@
-// xrepo supplies these macros to every consumer. Only the backend emits metal-cpp definitions.
-#undef NS_PRIVATE_IMPLEMENTATION
-#undef MTL_PRIVATE_IMPLEMENTATION
-#undef CA_PRIVATE_IMPLEMENTATION
-#undef MTK_PRIVATE_IMPLEMENTATION
 #include <Metal/Metal.hpp>
 #include <gtest/gtest.h>
 
