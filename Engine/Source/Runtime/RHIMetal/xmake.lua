@@ -14,6 +14,9 @@ soul_module("RHIMetal", {
     tests = {additional_deps = {"TaskGraph", "ShaderCompiler"}, additional_packages = {"metal-cpp", "slang"}, rpath_packages = {"slang"}},
 })
 
+target("RHIMetal")
+    add_packages("metal-cpp", {defines = {}})
+
 target("RHIMetal.Impl")
     -- Emit metal-cpp's implementation once in MTLRenderDevice.cpp, independent of the number of partitions.
     add_packages("metal-cpp", {defines = {}})

@@ -9,7 +9,8 @@ import Core;
 import RHI;
 import Shader;
 import std;
-import :Resources;
+import RHIMetal.FrameContext;
+import RHIMetal.Types;
 import :Shader;
 import :Bindings;
 
@@ -48,7 +49,7 @@ class MetalComputePipeline final : public RHIComputePipeline {
     }
 
     /// @brief Dispatch all workgroups in order with the pass bindings.
-    [[nodiscard]] auto Encode(MetalFrame& Frame, const RHIComputePassPayload& Pass, MetalTextureHeap& Heap) const
+    [[nodiscard]] auto Encode(MetalFrameContext& Frame, const RHIComputePassPayload& Pass, MetalTextureHeap& Heap) const
         -> std::expected<void, ErrorMessage> {
         auto* Encoder = Frame.Command->computeCommandEncoder();
         if (!Encoder)

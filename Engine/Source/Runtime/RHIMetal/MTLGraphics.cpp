@@ -9,7 +9,9 @@ import Core;
 import RHI;
 import Shader;
 import std;
-import :Resources;
+import RHIMetal.FrameContext;
+import RHIMetal.Types;
+import RHIMetal.Buffer;
 import :Shader;
 import :Bindings;
 
@@ -177,7 +179,7 @@ class MetalGraphicsPipeline final : public RHIGraphicsPipeline {
     }
 
     /// @brief Bind the pass resources and execute draws against the selected attachments.
-    [[nodiscard]] auto Encode(MetalFrame&                   Frame,
+    [[nodiscard]] auto Encode(MetalFrameContext&            Frame,
                               MTL4::RenderCommandEncoder&   Encoder,
                               const RHIGraphicsPassPayload& Pass,
                               const RHIBarrierList&         Prologue,
@@ -191,7 +193,7 @@ class MetalGraphicsPipeline final : public RHIGraphicsPipeline {
     RHIGraphicsPipelineState                m_State;
 };
 
-auto MetalGraphicsPipeline::Encode(MetalFrame&                   Frame,
+auto MetalGraphicsPipeline::Encode(MetalFrameContext&            Frame,
                                    MTL4::RenderCommandEncoder&   Encoder,
                                    const RHIGraphicsPassPayload& Pass,
                                    const RHIBarrierList&         Prologue,

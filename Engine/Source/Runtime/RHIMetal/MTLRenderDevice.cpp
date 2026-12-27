@@ -23,7 +23,12 @@ import TaskGraph;
 import RHI;
 import WindowSystem;
 import WindowSystem.Glfw;
-import :Resources;
+import RHIMetal.FrameContext;
+import RHIMetal.Types;
+import RHIMetal.Buffer;
+import RHIMetal.Texture;
+import RHIMetal.Sampler;
+import RHIMetal.Readback;
 import :Blit;
 import :Bindings;
 import :Compute;
@@ -66,14 +71,14 @@ class MetalBackBuffer final : public RHITexture {
 
 /// @brief Keep metal-cpp ownership private and release the queue before its device.
 struct MetalRenderDevice::NativeState {
-    NS::SharedPtr<MTL::Device>                                                  Device;
-    NS::SharedPtr<MTL4::CommandQueue>                                           Queue;
-    GlfwWindowSystem*                                                           Window = nullptr;
-    NS::SharedPtr<CA::MetalLayer>                                               Layer;
-    RHIRef<RHITexture>                                                          BackBuffer;
-    NS::SharedPtr<CA::MetalDrawable>                                            Drawable;
-    MetalFrame*                                                                 Active = nullptr;
-    std::vector<std::function<void(MetalFrame&, MTL4::ComputeCommandEncoder&)>> Uploads;
+    NS::SharedPtr<MTL::Device>                                                         Device;
+    NS::SharedPtr<MTL4::CommandQueue>                                                  Queue;
+    GlfwWindowSystem*                                                                  Window = nullptr;
+    NS::SharedPtr<CA::MetalLayer>                                                      Layer;
+    RHIRef<RHITexture>                                                                 BackBuffer;
+    NS::SharedPtr<CA::MetalDrawable>                                                   Drawable;
+    MetalFrameContext*                                                                 Active = nullptr;
+    std::vector<std::function<void(MetalFrameContext&, MTL4::ComputeCommandEncoder&)>> Uploads;
 
     MetalBlitPipelines BlitPipelines;
     MetalTextureHeap   Heap;
@@ -83,7 +88,7 @@ struct MetalRenderDevice::NativeState {
 
     // Render can wait on a slot concurrently with RHI publishing its next submission.
     std::mutex                            Mutex;
-    std::vector<MetalFrame>               Slots;
+    std::vector<MetalFrameContext>        Slots;
     std::vector<std::shared_future<bool>> Published;
     Uint64                                Submitted = 0;
 };
@@ -182,20 +187,32 @@ auto MetalRenderDevice::GetCommandQueue() const -> MTL4::CommandQueue* {
     return m_State ? m_State->Queue.get() : nullptr;
 }
 
+auto MetalRenderDevice::CreateBuffer(StringView Name, const RHIBufferDesc& Desc)
+    -> std::expected<RHIRef<RHIBuffer>, ErrorMessage> {
+    if (!m_State)
+        return std::unexpected(ErrorMessage("Metal device is inactive"));
+    return MetalBuffer::Create(*m_State->Device.get(), Name, Desc);
+}
+
+auto MetalRenderDevice::CreateTexture(StringView Name, const RHITextureDesc& Desc)
+    -> std::expected<RHIRef<RHITexture>, ErrorMessage> {
+    if (!m_State)
+        return std::unexpected(ErrorMessage("Metal device is inactive"));
+    return MetalTexture::Create(*m_State->Device.get(), Name, Desc);
+}
+
+auto MetalRenderDevice::CreateSampler(StringView Name, const RHISamplerDesc& Desc)
+    -> std::expected<RHIRef<RHISampler>, ErrorMessage> {
+    if (!m_State)
+        return std::unexpected(ErrorMessage("Metal device is inactive"));
+    return MetalSampler::Create(*m_State->Device.get(), Name, Desc);
+}
+
 auto MetalRenderDevice::CreateReadback(StringView Name, Uint64 SizeBytes)
     -> std::expected<RHIRef<RHIReadback>, ErrorMessage> {
     if (!m_State || !SizeBytes)
         return std::unexpected(ErrorMessage("Metal readback requires an active device and nonzero capacity"));
-    const auto Count = m_State->Slots.size() + 1;
-    if (SizeBytes > m_State->Device->maxBufferLength() ||
-        MetalReadback::Stride(SizeBytes) > m_State->Device->maxBufferLength() / Count)
-        return std::unexpected(ErrorMessage("Metal readback exceeds maximum allocation"));
-    auto Buffer = NS::TransferPtr(
-        m_State->Device->newBuffer(MetalReadback::Stride(SizeBytes) * Count, MTL::ResourceStorageModeShared));
-    if (!Buffer)
-        return std::unexpected(ErrorMessage("Metal readback allocation failed"));
-    return PublishMetalResource<RHIReadback>(
-        std::make_unique<MetalReadback>(Name, SizeBytes, std::move(Buffer), Count));
+    return MetalReadback::Create(*m_State->Device.get(), Name, SizeBytes, m_State->Slots.size() + 1);
 }
 
 auto MetalRenderDevice::UploadBuffer(RHIRef<RHIBuffer> Buffer, std::span<const std::byte> Data)
@@ -208,7 +225,7 @@ auto MetalRenderDevice::UploadBuffer(RHIRef<RHIBuffer> Buffer, std::span<const s
         return std::unexpected(ErrorMessage("Metal buffer staging allocation failed"));
     return TaskGraph::Get().EnqueueFrameTask(ThreadQueue::RHI, [this, Buffer, Snapshot] {
         m_State->Uploads.emplace_back(
-            [Buffer, Snapshot](MetalFrame& Frame, MTL4::ComputeCommandEncoder& Encoder) -> void {
+            [Buffer, Snapshot](MetalFrameContext& Frame, MTL4::ComputeCommandEncoder& Encoder) -> void {
                 Encoder.copyFromBuffer(Frame.Use(Snapshot.get()),
                                        0,
                                        Frame.Use(static_cast<MetalBuffer&>(*Buffer).GetBuffer()),
@@ -233,7 +250,7 @@ auto MetalRenderDevice::UploadTexture(RHIRef<RHITexture> Texture, std::span<cons
         return std::unexpected(ErrorMessage("Metal texture staging allocation failed"));
     return TaskGraph::Get().EnqueueFrameTask(ThreadQueue::RHI, [this, Texture, Snapshot, Row] {
         m_State->Uploads.emplace_back(
-            [Texture, Snapshot, Row](MetalFrame& Frame, MTL4::ComputeCommandEncoder& Encoder) -> void {
+            [Texture, Snapshot, Row](MetalFrameContext& Frame, MTL4::ComputeCommandEncoder& Encoder) -> void {
                 auto* Image = Frame.Use(static_cast<MetalTexture&>(*Texture).GetTexture());
                 Encoder.copyFromBuffer(Frame.Use(Snapshot.get()),
                                        0,
@@ -358,7 +375,7 @@ auto MetalRenderDevice::Tick() -> std::expected<void, ErrorMessage> {
 
 /// @brief Encode the editor snapshot on the same Metal 4 command buffer as the scene.
 [[nodiscard]] auto RenderMetalImGui(ImDrawData&                Data,
-                                    MetalFrame&                Frame,
+                                    MetalFrameContext&         Frame,
                                     MTL::RenderPassDescriptor* Pass,
                                     MTL::SamplerState&         Linear,
                                     MTL::SamplerState&         Nearest) -> bool {

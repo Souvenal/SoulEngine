@@ -7,7 +7,7 @@ module RHIMetal.RenderDevice:Blit;
 import Core;
 import RHI;
 import std;
-import :Resources;
+import RHIMetal.FrameContext;
 
 namespace SoulEngine {
 
@@ -54,7 +54,7 @@ using MetalBlitPipelines = std::unordered_map<MTL::PixelFormat, NS::SharedPtr<MT
 /// @brief Resolve the destination at encoding time against the actual drawable or mip size.
 template <typename T>
 [[nodiscard]] auto EncodeMetalBlit(
-    MetalFrame& Frame, MetalBlitPipelines& Pipelines, MTL::Texture& Source, MTL::Texture& Target, const T& Blit)
+    MetalFrameContext& Frame, MetalBlitPipelines& Pipelines, MTL::Texture& Source, MTL::Texture& Target, const T& Blit)
     -> std::expected<void, ErrorMessage> {
     const auto SrcMip = Blit.Source.Range.BaseMipLevel;
     const auto DstMip = Blit.Target.Range.BaseMipLevel;

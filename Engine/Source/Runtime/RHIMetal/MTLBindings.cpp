@@ -10,7 +10,10 @@ import Shader;
 import RHI;
 import std;
 import :Shader;
-import :Resources;
+import RHIMetal.FrameContext;
+import RHIMetal.Texture;
+import RHIMetal.Buffer;
+import RHIMetal.Sampler;
 
 namespace SoulEngine {
 
@@ -48,7 +51,7 @@ struct MetalTextureHeap {
 };
 
 /// @brief Apply the SPIRV-Cross slot mapping for a single stage, ignoring paths used only by other stages.
-[[nodiscard]] auto BindMetalStage(MetalFrame&              Frame,
+[[nodiscard]] auto BindMetalStage(MetalFrameContext&       Frame,
                                   MTL4::ArgumentTable&     Table,
                                   const MetalStage&        Stage,
                                   const RHIShaderBindings& Bindings,
