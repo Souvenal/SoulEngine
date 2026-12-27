@@ -45,7 +45,21 @@ auto EngineLoop::PreInit(std::span<char*> CmdLineArgs) -> std::expected<void, Er
     //       SoulEngine.toml
     //     Binaries/
     //       SoulEngine         <- binary (CmdLineArgs[0])
-    auto EngineDir = Path(CmdLineArgs.front()).parent_path().parent_path();
+    if (CmdLineArgs.empty() || CmdLineArgs.front() == nullptr || CmdLineArgs.front()[0] == '\0') {
+        std::println(stderr, "FATAL: The engine executable path was not provided.");
+        return std::unexpected(ErrorMessage("Missing executable path"));
+    }
+    // Normalize the launch path before traversing parents so relative invocations resolve consistently.
+    std::error_code PathError;
+    const auto      BinaryPath = std::filesystem::absolute(Path(CmdLineArgs.front()), PathError).lexically_normal();
+    if (PathError) {
+        std::println(stderr,
+                     "FATAL: Failed to resolve engine executable path '{}': {}",
+                     CmdLineArgs.front(),
+                     PathError.message());
+        return std::unexpected(ErrorMessage("Failed to resolve executable path"));
+    }
+    const auto EngineDir = BinaryPath.parent_path().parent_path();
 
     // Validate the directory layout before proceeding. If the binary has been moved, the hard-coded
     // parent_path chain yields garbage. Logging isn't initialized yet, so we write directly to stderr.
@@ -53,7 +67,7 @@ auto EngineLoop::PreInit(std::span<char*> CmdLineArgs) -> std::expected<void, Er
         std::println(stderr, "FATAL: Invalid engine directory layout.");
         std::println(stderr, "  Expected root directory name: Engine");
         std::println(stderr, "  Resolved root:               {}", EngineDir.string());
-        std::println(stderr, "  Binary path:                 {}", CmdLineArgs.front());
+        std::println(stderr, "  Binary path:                 {}", BinaryPath.string());
         // Exit directly: the logging system hasn't been initialized yet, so returning an error would end
         // up in LogError with no logger. No resources have been allocated at this point, so exit is safe.
         std::exit(1);
