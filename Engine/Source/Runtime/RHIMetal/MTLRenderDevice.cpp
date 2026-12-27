@@ -4,16 +4,8 @@ module;
 #define MTL_PRIVATE_IMPLEMENTATION
 #define CA_PRIVATE_IMPLEMENTATION
 
-#include "MTLWindow.h"
-#include "MTLImGui.h"
-#include <imgui.h>
-#include <imgui_impl_glfw.h>
-#define IMGUI_IMPL_METAL_CPP
-#include <imgui_impl_metal.h>
-#include <imgui_threaded_rendering.h>
 #include <Metal/Metal.hpp>
 #include <QuartzCore/QuartzCore.hpp>
-#include <entt/entt.hpp>
 #include <magic_enum/magic_enum_flags.hpp>
 
 module RHIMetal.RenderDevice;
@@ -29,6 +21,8 @@ import RHIMetal.Buffer;
 import RHIMetal.Texture;
 import RHIMetal.Sampler;
 import RHIMetal.Readback;
+import RHIMetal.Swapchain;
+import RHIMetal.ImGuiRenderer;
 import RHIMetal.Context;
 import RHIMetal.Binding;
 import RHIMetal.Pipeline;
@@ -37,53 +31,16 @@ import std;
 
 namespace SoulEngine {
 
-/// @brief Stable Render target whose pixel extent follows Game thread resize events.
-class MetalBackBuffer final : public RHITexture {
-  public:
-    /// @brief Describe the layer's single BGRA color attachment.
-    explicit MetalBackBuffer(FramebufferExtent Extent)
-        : RHITexture("Metal back buffer",
-                     RHITextureDesc{.Format      = RHIFormat::B8G8R8A8_UNORM,
-                                    .Usage       = RHITextureUsage::RenderTarget | RHITextureUsage::TransferDst,
-                                    .MemoryUsage = RHIMemoryUsage::GpuOnly}),
-          m_Extent(Extent) {}
-
-    /// @brief Publish the new pixel dimensions together to Render and RHI.
-    auto Resize(const FramebufferResizeEvent& Event) -> void {
-        m_Extent.store(Event.CurrentExtent);
-    }
-    /// @brief Snapshot both dimensions before acquiring a drawable.
-    [[nodiscard]] auto GetExtent() const -> FramebufferExtent {
-        return m_Extent.load();
-    }
-    /// @brief Read the framebuffer width in pixels.
-    [[nodiscard]] auto GetWidth() const noexcept -> Uint32 override {
-        return GetExtent().Width;
-    }
-    /// @brief Read the framebuffer height in pixels.
-    [[nodiscard]] auto GetHeight() const noexcept -> Uint32 override {
-        return GetExtent().Height;
-    }
-
-  private:
-    std::atomic<FramebufferExtent> m_Extent;
-};
-
 /// @brief Keep metal-cpp ownership private and release the queue before its device.
 struct MetalRenderDevice::NativeState {
     MetalContext                                                                       Context;
-    GlfwWindowSystem*                                                                  Window = nullptr;
-    NS::SharedPtr<CA::MetalLayer>                                                      Layer;
-    RHIRef<RHITexture>                                                                 BackBuffer;
-    NS::SharedPtr<CA::MetalDrawable>                                                   Drawable;
+    MetalSwapchain                                                                     Swapchain;
+    MetalImGuiRenderer                                                                 Overlay;
     MetalFrameContext*                                                                 Active = nullptr;
     std::vector<std::function<void(MetalFrameContext&, MTL4::ComputeCommandEncoder&)>> Uploads;
 
     MetalBlitPipelines BlitPipelines;
     MetalTextureHeap   Heap;
-
-    bool                             IsImGuiInitialized = false;
-    NS::SharedPtr<MTL::SamplerState> Linear, Nearest;
 
     // Render can wait on a slot concurrently with RHI publishing its next submission.
     std::mutex                            Mutex;
@@ -117,40 +74,13 @@ auto MetalRenderDevice::Initialize(IWindowSystem* WindowSys) -> std::expected<vo
     if (WindowSys) {
         if (WindowSys->GetType() != WindowSystemType::Glfw || !WindowSys->IsValid())
             return std::unexpected(ErrorMessage("Metal requires a live GLFW window"));
-        State->Window = static_cast<GlfwWindowSystem*>(WindowSys);
-        State->Layer  = NS::RetainPtr(CA::MetalLayer::layer());
-        if (!State->Layer)
-            return std::unexpected(ErrorMessage("Failed to create CAMetalLayer"));
-        State->Layer->setDevice(State->Context.Device.get());
-        State->Layer->setPixelFormat(MTL::PixelFormatBGRA8Unorm);
-        State->Layer->setFramebufferOnly(false);
-        State->Context.Queue->addResidencySet(State->Layer->residencySet());
-        if (ImGui::GetCurrentContext()) {
-            auto Sampler = NS::TransferPtr(MTL::SamplerDescriptor::alloc()->init());
-            Sampler->setSupportArgumentBuffers(true);
-            State->Nearest = NS::TransferPtr(State->Context.Device->newSamplerState(Sampler.get()));
-            Sampler->setMinFilter(MTL::SamplerMinMagFilterLinear);
-            Sampler->setMagFilter(MTL::SamplerMinMagFilterLinear);
-            Sampler->setMipFilter(MTL::SamplerMipFilterLinear);
-            State->Linear = NS::TransferPtr(State->Context.Device->newSamplerState(Sampler.get()));
-            if (!State->Linear || !State->Nearest)
-                return std::unexpected(ErrorMessage("Metal overlay sampler creation failed"));
-            if (!ImGui_ImplGlfw_InitForOther(State->Window->GetNativeHandle(), true))
-                return std::unexpected(ErrorMessage("Metal ImGui platform initialization failed"));
-            if (!InitializeMetalImGui(State->Context.Device.get())) {
-                ImGui_ImplGlfw_Shutdown();
-                return std::unexpected(ErrorMessage("Metal ImGui renderer initialization failed"));
-            }
-            State->IsImGuiInitialized = true;
-        }
-
-        auto  Target      = std::make_unique<MetalBackBuffer>(WindowSys->GetFramebufferExtent());
-        auto& BackBuffer  = *Target;
-        State->BackBuffer = RHIRef<RHITexture>::Create();
-        if (auto R = State->BackBuffer.Publish(std::move(Target), RHIRefState::Ready); !R)
+        auto& Window = static_cast<GlfwWindowSystem&>(*WindowSys);
+        if (auto R = State->Swapchain.Initialize(Window, *State->Context.Queue.get()); !R)
             return R;
-        WindowSys->GetEventDispatcher().sink<FramebufferResizeEvent>().connect<&MetalBackBuffer::Resize>(BackBuffer);
-        SetMetalLayer(State->Window->GetNativeHandle(), State->Layer.get());
+        if (auto R = State->Overlay.Initialize(*State->Context.Device.get(), Window.GetNativeHandle()); !R) {
+            State->Swapchain.Shutdown();
+            return R;
+        }
     }
     m_State = std::move(State);
     return {};
@@ -214,8 +144,8 @@ auto MetalRenderDevice::UploadBuffer(RHIRef<RHIBuffer> Buffer, std::span<const s
 
 auto MetalRenderDevice::UploadTexture(RHIRef<RHITexture> Texture, std::span<const std::byte> Data)
     -> std::expected<void, ErrorMessage> {
-    if (!m_State || !Texture || Texture == m_State->BackBuffer || Texture->GetFormat() == RHIFormat::D32_SFLOAT ||
-        Texture->GetFormat() == RHIFormat::D32_SFLOAT_S8_UINT)
+    if (!m_State || !Texture || Texture == m_State->Swapchain.GetBackBuffer() ||
+        Texture->GetFormat() == RHIFormat::D32_SFLOAT || Texture->GetFormat() == RHIFormat::D32_SFLOAT_S8_UINT)
         return std::unexpected(ErrorMessage("Metal upload requires an allocated color texture"));
     const auto Row = Uint64(Texture->GetWidth()) * Texture->GetChannels();
     if (Data.size() != Row * Texture->GetHeight() ||
@@ -251,7 +181,7 @@ auto MetalRenderDevice::RegisterBindlessTextures(std::span<const RHIRef<RHITextu
     if (!m_State)
         return std::unexpected(ErrorMessage("Metal device is inactive"));
     for (const auto& Texture : Textures)
-        if (!Texture || Texture == m_State->BackBuffer ||
+        if (!Texture || Texture == m_State->Swapchain.GetBackBuffer() ||
             !magic_enum::enum_flags_test(Texture->GetUsage(), RHITextureUsage::Sampled))
             return std::unexpected(ErrorMessage("Metal bindless textures must be ready and sampleable"));
     return TaskGraph::Get().EnqueueFrameTask(
@@ -284,7 +214,7 @@ auto MetalRenderDevice::CreateComputePipeline(StringView Name, const RHIComputeP
 }
 
 auto MetalRenderDevice::GetBackBuffer() const -> RHIRef<RHITexture> {
-    return m_State ? m_State->BackBuffer : nullptr;
+    return m_State ? m_State->Swapchain.GetBackBuffer() : nullptr;
 }
 
 auto MetalRenderDevice::GetCurrentFrameIndex() const -> Uint32 {
@@ -304,15 +234,7 @@ auto MetalRenderDevice::BeginFrame() -> std::expected<void, ErrorMessage> {
     auto  Pool  = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
     auto& Frame = State.Slots[GetCurrentFrameIndex()];
     Frame.Begin();
-    if (State.Layer) {
-        const auto Extent = static_cast<MetalBackBuffer&>(*State.BackBuffer).GetExtent();
-        if (Extent.Width > 0 && Extent.Height > 0) {
-            const auto Size = CGSizeMake(Extent.Width, Extent.Height);
-            if (!CGSizeEqualToSize(Size, State.Layer->drawableSize()))
-                State.Layer->setDrawableSize(Size);
-            State.Drawable = NS::RetainPtr(State.Layer->nextDrawable());
-        }
-    }
+    State.Swapchain.Acquire();
     State.Active = &Frame;
     return {};
 }
@@ -341,115 +263,22 @@ auto MetalRenderDevice::Tick() -> std::expected<void, ErrorMessage> {
     return {};
 }
 
-/// @brief Encode the editor snapshot on the same Metal 4 command buffer as the scene.
-[[nodiscard]] auto RenderMetalImGui(ImDrawData&                Data,
-                                    MetalFrameContext&         Frame,
-                                    MTL::RenderPassDescriptor* Pass,
-                                    MTL::SamplerState&         Linear,
-                                    MTL::SamplerState&         Nearest) -> bool {
-    auto* Pipeline = PrepareMetalImGui(&Data, Pass);
-    if (!Pipeline)
-        return false;
-    const auto Size = Data.DisplaySize, Pos = Data.DisplayPos, Scale = Data.FramebufferScale;
-    if (Size.x <= 0 || Size.y <= 0 || !Data.TotalVtxCount || !Data.TotalIdxCount)
-        return true;
-    const float Projection[] = {
-        2 / Size.x, 0, 0, 0, 0, -2 / Size.y, 0, 0, 0, 0, 1, 0, -1 - 2 * Pos.x / Size.x, 1 + 2 * Pos.y / Size.y, 0, 1};
-    if (!Frame.SetBytes(*Frame.Vertex.get(), 1, Projection, sizeof(Projection)))
-        return false;
-    auto* Device = Frame.Command->device();
-    auto  Vertices =
-        NS::TransferPtr(Device->newBuffer(Data.TotalVtxCount * sizeof(ImDrawVert), MTL::ResourceStorageModeShared));
-    auto Indices =
-        NS::TransferPtr(Device->newBuffer(Data.TotalIdxCount * sizeof(ImDrawIdx), MTL::ResourceStorageModeShared));
-    if (!Vertices || !Indices)
-        return false;
-    Frame.Use(Vertices.get());
-    Frame.Use(Indices.get());
-    auto  Desc  = NS::TransferPtr(MTL4::RenderPassDescriptor::alloc()->init());
-    auto* Color = Pass->colorAttachments()->object(0);
-    Desc->colorAttachments()->setObject(Color, 0);
-    auto* Encoder = Frame.Command->renderCommandEncoder(Desc.get());
-    if (!Encoder)
-        return false;
-    SynchronizeMetal(*Encoder, MTL::StageVertex | MTL::StageFragment);
-    Encoder->setRenderPipelineState(Pipeline);
-    Encoder->setViewport({0, 0, Size.x * Scale.x, Size.y * Scale.y, 0, 1});
-    Encoder->setArgumentTable(Frame.Vertex.get(), MTL::RenderStageVertex);
-    Encoder->setArgumentTable(Frame.Fragment.get(), MTL::RenderStageFragment);
-    Frame.Fragment->setSamplerState(Linear.gpuResourceID(), 0);
-    const auto& IO = ImGui::GetPlatformIO();
-    Uint64      V = 0, I = 0;
-    for (const auto* List : Data.CmdLists) {
-        const auto VB = List->VtxBuffer.Size * sizeof(ImDrawVert), IB = List->IdxBuffer.Size * sizeof(ImDrawIdx);
-        if (VB)
-            std::memcpy(static_cast<std::byte*>(Vertices->contents()) + V, List->VtxBuffer.Data, VB);
-        if (IB)
-            std::memcpy(static_cast<std::byte*>(Indices->contents()) + I, List->IdxBuffer.Data, IB);
-        for (const auto& Cmd : List->CmdBuffer) {
-            if (Cmd.UserCallback) {
-                if (Cmd.UserCallback == IO.DrawCallback_SetSamplerNearest)
-                    Frame.Fragment->setSamplerState(Nearest.gpuResourceID(), 0);
-                else if (Cmd.UserCallback == IO.DrawCallback_SetSamplerLinear ||
-                         Cmd.UserCallback == IO.DrawCallback_ResetRenderState)
-                    Frame.Fragment->setSamplerState(Linear.gpuResourceID(), 0);
-                else
-                    Cmd.UserCallback(List, &Cmd);
-                continue;
-            }
-            // Clamp Retina scissors to the acquired drawable during a resize.
-            const auto Clip = Cmd.ClipRect;
-            const auto X = std::max(0.f, (Clip.x - Pos.x) * Scale.x), Y = std::max(0.f, (Clip.y - Pos.y) * Scale.y);
-            const auto R = std::min(float(Color->texture()->width()), (Clip.z - Pos.x) * Scale.x),
-                       B = std::min(float(Color->texture()->height()), (Clip.w - Pos.y) * Scale.y);
-            if (R - X < 1 || B - Y < 1 || !Cmd.ElemCount || Cmd.GetTexID() == ImTextureID_Invalid)
-                continue;
-            Encoder->setScissorRect({Uint64(X), Uint64(Y), Uint64(R - X), Uint64(B - Y)});
-            auto* Image = reinterpret_cast<MTL::Texture*>(Cmd.GetTexID());
-            Frame.Fragment->setTexture(Frame.Use(Image)->gpuResourceID(), 0);
-            Frame.Vertex->setAddress(Vertices->gpuAddress() + V + Cmd.VtxOffset * sizeof(ImDrawVert), 0);
-            Encoder->drawIndexedPrimitives(MTL::PrimitiveTypeTriangle,
-                                           Cmd.ElemCount,
-                                           sizeof(ImDrawIdx) == 2 ? MTL::IndexTypeUInt16 : MTL::IndexTypeUInt32,
-                                           Indices->gpuAddress() + I + Cmd.IdxOffset * sizeof(ImDrawIdx),
-                                           Cmd.ElemCount * sizeof(ImDrawIdx));
-        }
-        V += VB;
-        I += IB;
-    }
-    Encoder->endEncoding();
-    return true;
-}
-
 auto MetalRenderDevice::Execute(RenderResult& Result) -> std::expected<void, ErrorMessage> {
     if (!m_State || !m_State->Active)
         return std::unexpected(ErrorMessage("Metal Execute requires an active frame"));
     auto& Frame    = *m_State->Active;
     auto  Pool     = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
-    auto* Drawable = m_State->Drawable ? m_State->Drawable->texture() : nullptr;
-    if (auto R = EncodeMetalCommands(
-            Frame, Result.PassGraphs, m_State->Heap, m_State->BlitPipelines, m_State->BackBuffer, Drawable);
+    auto* Drawable = m_State->Swapchain.GetTexture();
+    if (auto R = EncodeMetalCommands(Frame,
+                                     Result.PassGraphs,
+                                     m_State->Heap,
+                                     m_State->BlitPipelines,
+                                     m_State->Swapchain.GetBackBuffer(),
+                                     Drawable);
         !R)
         return R;
-    if (const auto& Overlay = Result.ImGuiPresentationOverlay) {
-        if (!m_State->IsImGuiInitialized || !Overlay->Snapshot || !Overlay->TextureQueue || !Overlay->TextureMutex)
-            return std::unexpected(ErrorMessage("Incomplete Metal ImGui presentation state"));
-        auto& Data = Overlay->Snapshot->DrawData;
-        {
-            std::lock_guard Lock(*Overlay->TextureMutex);
-            Overlay->TextureQueue->ProcessRequests(&Data);
-        }
-        // Preserve the scene underneath the editor. ImGui's descriptor follows the acquired drawable.
-        if (m_State->Drawable) {
-            auto* Pass  = MTL::RenderPassDescriptor::renderPassDescriptor();
-            auto* Color = Pass->colorAttachments()->object(0);
-            Color->setTexture(m_State->Drawable->texture());
-            Color->setLoadAction(MTL::LoadActionLoad);
-            Color->setStoreAction(MTL::StoreActionStore);
-            if (!RenderMetalImGui(Data, Frame, Pass, *m_State->Linear.get(), *m_State->Nearest.get()))
-                return std::unexpected(ErrorMessage("Metal ImGui rendering failed"));
-        }
-    }
+    if (const auto& Overlay = Result.ImGuiPresentationOverlay)
+        return m_State->Overlay.Encode(Frame, *Overlay, Drawable);
     return {};
 }
 
@@ -464,15 +293,10 @@ auto MetalRenderDevice::EndFrame() -> std::expected<RHIFrameCompletion, ErrorMes
     auto Options = NS::TransferPtr(MTL4::CommitOptions::alloc()->init());
     Options->addFeedbackHandler(MTL4::CommitFeedbackHandlerFunction(
         [Feedback = Frame.Feedback](MTL4::CommitFeedback* Result) -> void { Feedback->set_value(!Result->error()); }));
-    if (State.Drawable)
-        State.Context.Queue->wait(State.Drawable.get());
+    State.Swapchain.Wait(*State.Context.Queue.get());
     auto* Recorded = Frame.Command.get();
     State.Context.Queue->commit(&Recorded, 1, Options.get());
-    if (State.Drawable) {
-        State.Context.Queue->signalDrawable(State.Drawable.get());
-        State.Drawable->present();
-        State.Drawable.reset();
-    }
+    State.Swapchain.Present(*State.Context.Queue.get());
     State.Active = nullptr;
     std::scoped_lock Lock(State.Mutex);
     State.Published[GetCurrentFrameIndex()] = Frame.Completion;
@@ -530,14 +354,8 @@ auto MetalRenderDevice::Shutdown() -> std::expected<void, ErrorMessage> {
         m_State->Active = nullptr;
     }
     auto Result = WaitIdle();
-    if (m_State->IsImGuiInitialized)
-        ImGui_ImplMetal_Shutdown();
-    if (m_State->Window) {
-        auto& Target = static_cast<MetalBackBuffer&>(*m_State->BackBuffer);
-        m_State->Window->GetEventDispatcher().sink<FramebufferResizeEvent>().disconnect<&MetalBackBuffer::Resize>(
-            Target);
-        SetMetalLayer(m_State->Window->GetNativeHandle(), nullptr);
-    }
+    m_State->Overlay.Shutdown();
+    m_State->Swapchain.Shutdown();
     m_State.reset();
     DrainRHIDeferredDeletions();
     return Result;

@@ -35,7 +35,7 @@ On macOS, xmake resolves [metal-cpp](https://developer.apple.com/metal/cpp/) fro
 
 Each of the one to three frame slots owns a command allocator, reusable command buffer, residency set and argument tables for vertex, fragment and compute stages. Commit feedback gates allocator reuse and CPU readback. Queue barriers conservatively order each encoder against previous graphics, dispatch and copy work. This trades some GPU overlap for predictable ordering across passes and frames.
 
-ImGui uses its upstream texture handling and pipeline cache. RHIMetal encodes the overlay on the scene's Metal 4 command buffer. Check the bridge in `MetalImGui.mm` when updating ImGui because it accesses backend internals.
+ImGui uses its upstream texture handling and pipeline cache. RHIMetal encodes the overlay on the scene's Metal 4 command buffer. Check the bridge in `MTLImGui.mm` when updating ImGui because it accesses backend internals.
 
 The experimental path has been tested on Apple M4. It supports raster and compute passes. The current ray-generation, miss and closest-hit shaders require a separate Metal implementation. Selecting `RayTracing` fails during renderer attachment. Pipeline specialization uses Metal function constants. Double-precision overrides are unsupported.
 

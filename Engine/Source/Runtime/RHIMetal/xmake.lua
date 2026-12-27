@@ -6,7 +6,7 @@ target("ImGuiMetal")
     add_frameworks("Metal", "QuartzCore", "AppKit")
 
 soul_module("RHIMetal", {
-    deps = {"RHI"},
+    deps = {"RHI", "WindowSystem", "Shader"},
     impl = {
         deps = {"Core", "RHI", "WindowSystem", "TaskGraph", "Shader", "ImGuiMetal"},
         packages = {"glfw", "entt", "magic_enum", "spirv-cross", "imgui", "imgui-club", "imgui-metal"},
@@ -18,7 +18,7 @@ target("RHIMetal")
     add_packages("metal-cpp", {defines = {}})
 
 target("RHIMetal.Impl")
-    -- Emit metal-cpp's implementation once in MTLRenderDevice.cpp, independent of the number of partitions.
+    -- Emit metal-cpp's implementation once in MTLRenderDevice.cpp, independent of the number of modules.
     add_packages("metal-cpp", {defines = {}})
     add_files("MTLWindow.mm")
     add_frameworks("QuartzCore", "AppKit")
