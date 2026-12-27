@@ -6,18 +6,11 @@ target("MetalCpp")
     add_files("MetalCpp.cpp")
     add_frameworks("Metal", "QuartzCore", "Foundation")
 
-target("ImGuiMetal")
-    set_kind("static")
-    add_packages("imgui", "imgui-metal")
-    add_files("MTLImGui.mm")
-    add_mxxflags("-fobjc-arc")
-    add_frameworks("Metal", "QuartzCore", "AppKit")
-
 soul_module("RHIMetal", {
     deps = {"RHI", "WindowSystem", "Shader", "MetalCpp"},
     impl = {
-        deps = {"Core", "RHI", "WindowSystem", "TaskGraph", "Shader", "ImGuiMetal", "MetalCpp"},
-        packages = {"glfw", "entt", "magic_enum", "spirv-cross", "imgui", "imgui-club", "imgui-metal"},
+        deps = {"Core", "RHI", "WindowSystem", "TaskGraph", "Shader", "MetalCpp"},
+        packages = {"glfw", "entt", "magic_enum", "spirv-cross", "imgui", "imgui-club"},
         excludes = {"MetalCpp.cpp"},
     },
     tests = {additional_deps = {"TaskGraph", "ShaderCompiler"}, additional_packages = {"slang"}, rpath_packages = {"slang"}},

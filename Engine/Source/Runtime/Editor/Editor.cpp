@@ -4,8 +4,7 @@ module;
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
 #if defined(__APPLE__)
-#define IMGUI_IMPL_METAL_CPP
-#include <imgui_impl_metal.h>
+#include <imgui_impl_metal4.h>
 #endif
 #include <imgui_threaded_rendering.h>
 
@@ -78,7 +77,7 @@ auto Editor::BindPresentation(IWindowSystem* WindowSys, RHIRenderDevice* RenderD
         break;
 #if defined(__APPLE__)
     case RHIBackendType::Metal:
-        m_TextureQueue.UpdateTexFunc = ImGui_ImplMetal_UpdateTexture;
+        m_TextureQueue.UpdateTexFunc = ImGui_ImplMetal4_UpdateTexture;
         break;
 #endif
     case RHIBackendType::Unknown:

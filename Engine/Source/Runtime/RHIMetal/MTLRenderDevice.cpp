@@ -73,7 +73,7 @@ auto MetalRenderDevice::Initialize(IWindowSystem* WindowSys) -> std::expected<vo
         auto& Window = static_cast<GlfwWindowSystem&>(*WindowSys);
         if (auto R = State->Swapchain.Initialize(Window, *State->Context.Queue.get()); !R)
             return R;
-        if (auto R = State->Overlay.Initialize(*State->Context.Device.get(), Window.GetNativeHandle()); !R) {
+        if (auto R = State->Overlay.Initialize(*State->Context.Queue.get(), Window.GetNativeHandle(), Count); !R) {
             State->Swapchain.Shutdown();
             return R;
         }
@@ -274,7 +274,7 @@ auto MetalRenderDevice::Execute(RenderResult& Result) -> std::expected<void, Err
         !R)
         return R;
     if (const auto& Overlay = Result.ImGuiPresentationOverlay)
-        return m_State->Overlay.Encode(Frame, *Overlay, Drawable);
+        return m_State->Overlay.Encode(Frame, *Overlay, Drawable, GetCurrentFrameIndex());
     return {};
 }
 

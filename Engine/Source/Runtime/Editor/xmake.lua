@@ -16,10 +16,3 @@ soul_module("Editor", {
     },
     tests = {additional_packages = {"imgui", "imgui-club"}},
 })
-
-if is_plat("macosx") then
-    target("Editor.Impl")
-        add_deps("ImGuiMetal")
-        add_packages("imgui-metal")
-        add_packages("metal-cpp", {defines = {}})
-end

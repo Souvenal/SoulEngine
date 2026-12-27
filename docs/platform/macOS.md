@@ -31,11 +31,11 @@ MTL_DEBUG_LAYER=1 xmake run SoulEngine
 
 With the Sponza assets installed, check that the courtyard, textured geometry and editor overlay appear. Resize the window and select a mesh. Restart with `VertexInputDirect = true` to compare direct indexed draws against the default vertex pulling path.
 
-On macOS, xmake resolves [metal-cpp](https://developer.apple.com/metal/cpp/) from xrepo and builds the [ImGui Metal backend](https://github.com/ocornut/imgui/blob/v1.92.9b/backends/imgui_impl_metal.mm). [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) translates the engine's Slang-generated SPIR-V to Metal Shading Language at pipeline creation. SPIRV-Cross targets MSL 3.0. Shader language selection is independent of the [Metal 4 command model](https://developer.apple.com/documentation/metal/understanding-the-metal-4-core-api).
+On macOS, xmake resolves [metal-cpp](https://developer.apple.com/metal/cpp/) from xrepo and builds the [ImGui Metal 4 backend](https://github.com/ocornut/imgui/blob/master/backends/imgui_impl_metal4.mm). [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) translates the engine's Slang-generated SPIR-V to Metal Shading Language at pipeline creation. SPIRV-Cross targets MSL 3.0. Shader language selection is independent of the [Metal 4 command model](https://developer.apple.com/documentation/metal/understanding-the-metal-4-core-api).
 
 Each of the one to three frame slots owns a command allocator, reusable command buffer, residency set and argument tables for vertex, fragment and compute stages. Commit feedback gates allocator reuse and CPU readback. Queue barriers conservatively order each encoder against previous graphics, dispatch and copy work. This trades some GPU overlap for predictable ordering across passes and frames.
 
-ImGui uses its upstream texture handling and pipeline cache. RHIMetal encodes the overlay on the scene's Metal 4 command buffer. Check the bridge in `MTLImGui.mm` when updating ImGui because it accesses backend internals.
+The souvenal-repo ImGui package builds the official Metal 4 renderer with the core from the same revision. RHIMetal passes the current frame slot and scene command buffer to the renderer.
 
 The experimental path has been tested on Apple M4. It supports raster and compute passes. The current ray-generation, miss and closest-hit shaders require a separate Metal implementation. Selecting `RayTracing` fails during renderer attachment. Pipeline specialization uses Metal function constants. Double-precision overrides are unsupported.
 
