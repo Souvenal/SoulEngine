@@ -23,6 +23,13 @@ export struct MetalFrameContext {
     SPtr<std::promise<bool>>                           Feedback;
     std::shared_future<bool>                           Completion;
 
+    /// @brief Allocate one independent set of command resources per in-flight slot.
+    [[nodiscard]] static auto CreateSlots(MTL::Device& Device, Uint32 Count)
+        -> std::expected<std::vector<MetalFrameContext>, ErrorMessage>;
+
+    /// @brief Recycle the completed slot and start a new command buffer on RHI.
+    auto Begin() -> void;
+
     /// @brief Keep GPU addresses valid until submission completes.
     template <typename T>
     auto Use(T* Resource) -> T* {

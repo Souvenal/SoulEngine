@@ -29,6 +29,7 @@ import RHIMetal.Buffer;
 import RHIMetal.Texture;
 import RHIMetal.Sampler;
 import RHIMetal.Readback;
+import RHIMetal.Context;
 import :Blit;
 import :Bindings;
 import :Compute;
@@ -71,8 +72,7 @@ class MetalBackBuffer final : public RHITexture {
 
 /// @brief Keep metal-cpp ownership private and release the queue before its device.
 struct MetalRenderDevice::NativeState {
-    NS::SharedPtr<MTL::Device>                                                         Device;
-    NS::SharedPtr<MTL4::CommandQueue>                                                  Queue;
+    MetalContext                                                                       Context;
     GlfwWindowSystem*                                                                  Window = nullptr;
     NS::SharedPtr<CA::MetalLayer>                                                      Layer;
     RHIRef<RHITexture>                                                                 BackBuffer;
@@ -101,42 +101,20 @@ auto MetalRenderDevice::Initialize(IWindowSystem* WindowSys) -> std::expected<vo
         return std::unexpected(ErrorMessage("Metal device is already initialized"));
 
     // Publish both objects together so a failed attempt leaves the device ready to retry.
-    auto Pool   = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
-    auto Device = NS::TransferPtr(MTL::CreateSystemDefaultDevice());
-    if (!Device)
-        return std::unexpected(ErrorMessage("Metal could not acquire the default device"));
-    if (!__builtin_available(macOS 26.0, *))
-        return std::unexpected(ErrorMessage("Native Metal requires macOS 26"));
-    if (!Device->supportsFamily(MTL::GPUFamilyMetal4))
-        return std::unexpected(ErrorMessage("Native Metal requires macOS 26 and a Metal 4 GPU"));
-    auto Queue = NS::TransferPtr(Device->newMTL4CommandQueue());
-    if (!Queue)
-        return std::unexpected(ErrorMessage("Metal could not create a command queue"));
-
-    auto State       = std::make_unique<NativeState>();
-    State->Device    = std::move(Device);
-    State->Queue     = std::move(Queue);
+    auto Pool    = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+    auto Context = MetalContext::Create();
+    if (!Context)
+        return std::unexpected(Context.error());
     const auto Count = CVarManager::Get().Find<Int32>("Render.FramesInFlight").value_or(2);
     if (Count <= 0 || Count > 3)
         return std::unexpected(ErrorMessage("Metal requires one to three frames in flight"));
-    State->Slots.resize(Count);
+    auto Slots = MetalFrameContext::CreateSlots(*Context->Device.get(), Count);
+    if (!Slots)
+        return std::unexpected(Slots.error());
+    auto State     = std::make_unique<NativeState>();
+    State->Context = std::move(*Context);
+    State->Slots   = std::move(*Slots);
     State->Published.resize(Count);
-    auto Desc = NS::TransferPtr(MTL4::ArgumentTableDescriptor::alloc()->init());
-    Desc->setMaxBufferBindCount(30);
-    Desc->setMaxTextureBindCount(128);
-    Desc->setMaxSamplerStateBindCount(16);
-    Desc->setInitializeBindings(true);
-    auto SetDesc = NS::TransferPtr(MTL::ResidencySetDescriptor::alloc()->init());
-    for (auto& Frame : State->Slots) {
-        Frame.Allocator = NS::TransferPtr(State->Device->newCommandAllocator());
-        Frame.Command   = NS::TransferPtr(State->Device->newCommandBuffer());
-        Frame.Residency = NS::TransferPtr(State->Device->newResidencySet(SetDesc.get(), nullptr));
-        for (auto* Table : {&Frame.Vertex, &Frame.Fragment, &Frame.Compute})
-            *Table = NS::TransferPtr(State->Device->newArgumentTable(Desc.get(), nullptr));
-        if (!Frame.Allocator || !Frame.Command || !Frame.Residency || !Frame.Vertex || !Frame.Fragment ||
-            !Frame.Compute)
-            return std::unexpected(ErrorMessage("Metal 4 frame allocation failed"));
-    }
     if (WindowSys) {
         if (WindowSys->GetType() != WindowSystemType::Glfw || !WindowSys->IsValid())
             return std::unexpected(ErrorMessage("Metal requires a live GLFW window"));
@@ -144,23 +122,23 @@ auto MetalRenderDevice::Initialize(IWindowSystem* WindowSys) -> std::expected<vo
         State->Layer  = NS::RetainPtr(CA::MetalLayer::layer());
         if (!State->Layer)
             return std::unexpected(ErrorMessage("Failed to create CAMetalLayer"));
-        State->Layer->setDevice(State->Device.get());
+        State->Layer->setDevice(State->Context.Device.get());
         State->Layer->setPixelFormat(MTL::PixelFormatBGRA8Unorm);
         State->Layer->setFramebufferOnly(false);
-        State->Queue->addResidencySet(State->Layer->residencySet());
+        State->Context.Queue->addResidencySet(State->Layer->residencySet());
         if (ImGui::GetCurrentContext()) {
             auto Sampler = NS::TransferPtr(MTL::SamplerDescriptor::alloc()->init());
             Sampler->setSupportArgumentBuffers(true);
-            State->Nearest = NS::TransferPtr(State->Device->newSamplerState(Sampler.get()));
+            State->Nearest = NS::TransferPtr(State->Context.Device->newSamplerState(Sampler.get()));
             Sampler->setMinFilter(MTL::SamplerMinMagFilterLinear);
             Sampler->setMagFilter(MTL::SamplerMinMagFilterLinear);
             Sampler->setMipFilter(MTL::SamplerMipFilterLinear);
-            State->Linear = NS::TransferPtr(State->Device->newSamplerState(Sampler.get()));
+            State->Linear = NS::TransferPtr(State->Context.Device->newSamplerState(Sampler.get()));
             if (!State->Linear || !State->Nearest)
                 return std::unexpected(ErrorMessage("Metal overlay sampler creation failed"));
             if (!ImGui_ImplGlfw_InitForOther(State->Window->GetNativeHandle(), true))
                 return std::unexpected(ErrorMessage("Metal ImGui platform initialization failed"));
-            if (!InitializeMetalImGui(State->Device.get())) {
+            if (!InitializeMetalImGui(State->Context.Device.get())) {
                 ImGui_ImplGlfw_Shutdown();
                 return std::unexpected(ErrorMessage("Metal ImGui renderer initialization failed"));
             }
@@ -184,35 +162,35 @@ auto MetalRenderDevice::GetBackendType() const -> RHIBackendType {
 }
 
 auto MetalRenderDevice::GetCommandQueue() const -> MTL4::CommandQueue* {
-    return m_State ? m_State->Queue.get() : nullptr;
+    return m_State ? m_State->Context.Queue.get() : nullptr;
 }
 
 auto MetalRenderDevice::CreateBuffer(StringView Name, const RHIBufferDesc& Desc)
     -> std::expected<RHIRef<RHIBuffer>, ErrorMessage> {
     if (!m_State)
         return std::unexpected(ErrorMessage("Metal device is inactive"));
-    return MetalBuffer::Create(*m_State->Device.get(), Name, Desc);
+    return MetalBuffer::Create(*m_State->Context.Device.get(), Name, Desc);
 }
 
 auto MetalRenderDevice::CreateTexture(StringView Name, const RHITextureDesc& Desc)
     -> std::expected<RHIRef<RHITexture>, ErrorMessage> {
     if (!m_State)
         return std::unexpected(ErrorMessage("Metal device is inactive"));
-    return MetalTexture::Create(*m_State->Device.get(), Name, Desc);
+    return MetalTexture::Create(*m_State->Context.Device.get(), Name, Desc);
 }
 
 auto MetalRenderDevice::CreateSampler(StringView Name, const RHISamplerDesc& Desc)
     -> std::expected<RHIRef<RHISampler>, ErrorMessage> {
     if (!m_State)
         return std::unexpected(ErrorMessage("Metal device is inactive"));
-    return MetalSampler::Create(*m_State->Device.get(), Name, Desc);
+    return MetalSampler::Create(*m_State->Context.Device.get(), Name, Desc);
 }
 
 auto MetalRenderDevice::CreateReadback(StringView Name, Uint64 SizeBytes)
     -> std::expected<RHIRef<RHIReadback>, ErrorMessage> {
     if (!m_State || !SizeBytes)
         return std::unexpected(ErrorMessage("Metal readback requires an active device and nonzero capacity"));
-    return MetalReadback::Create(*m_State->Device.get(), Name, SizeBytes, m_State->Slots.size() + 1);
+    return MetalReadback::Create(*m_State->Context.Device.get(), Name, SizeBytes, m_State->Slots.size() + 1);
 }
 
 auto MetalRenderDevice::UploadBuffer(RHIRef<RHIBuffer> Buffer, std::span<const std::byte> Data)
@@ -220,7 +198,7 @@ auto MetalRenderDevice::UploadBuffer(RHIRef<RHIBuffer> Buffer, std::span<const s
     if (!m_State || !Buffer || Data.size() != Buffer->GetSize())
         return std::unexpected(ErrorMessage("Metal buffer upload requires the complete allocation"));
     auto Snapshot =
-        NS::TransferPtr(m_State->Device->newBuffer(Data.data(), Data.size(), MTL::ResourceStorageModeShared));
+        NS::TransferPtr(m_State->Context.Device->newBuffer(Data.data(), Data.size(), MTL::ResourceStorageModeShared));
     if (!Snapshot)
         return std::unexpected(ErrorMessage("Metal buffer staging allocation failed"));
     return TaskGraph::Get().EnqueueFrameTask(ThreadQueue::RHI, [this, Buffer, Snapshot] {
@@ -245,7 +223,7 @@ auto MetalRenderDevice::UploadTexture(RHIRef<RHITexture> Texture, std::span<cons
         Texture->GetChannels() != GetMetalFormat(Texture->GetFormat()).Bytes)
         return std::unexpected(ErrorMessage("Metal texture upload requires tightly packed mip zero"));
     auto Snapshot =
-        NS::TransferPtr(m_State->Device->newBuffer(Data.data(), Data.size(), MTL::ResourceStorageModeShared));
+        NS::TransferPtr(m_State->Context.Device->newBuffer(Data.data(), Data.size(), MTL::ResourceStorageModeShared));
     if (!Snapshot)
         return std::unexpected(ErrorMessage("Metal texture staging allocation failed"));
     return TaskGraph::Get().EnqueueFrameTask(ThreadQueue::RHI, [this, Texture, Snapshot, Row] {
@@ -296,14 +274,14 @@ auto MetalRenderDevice::CreateGraphicsPipeline(StringView Name, const RHIGraphic
     -> std::expected<RHIRef<RHIGraphicsPipeline>, ErrorMessage> {
     if (!m_State)
         return std::unexpected(ErrorMessage("Metal device is inactive"));
-    return MetalGraphicsPipeline::Create(Desc, *m_State->Device.get(), Name);
+    return MetalGraphicsPipeline::Create(Desc, *m_State->Context.Device.get(), Name);
 }
 
 auto MetalRenderDevice::CreateComputePipeline(StringView Name, const RHIComputePipelineDesc& Desc)
     -> std::expected<RHIRef<RHIComputePipeline>, ErrorMessage> {
     if (!m_State)
         return std::unexpected(ErrorMessage("Metal device is inactive"));
-    return MetalComputePipeline::Create(Desc, *m_State->Device.get(), Name);
+    return MetalComputePipeline::Create(Desc, *m_State->Context.Device.get(), Name);
 }
 
 auto MetalRenderDevice::GetBackBuffer() const -> RHIRef<RHITexture> {
@@ -326,16 +304,7 @@ auto MetalRenderDevice::BeginFrame() -> std::expected<void, ErrorMessage> {
     // The RHI thread has no AppKit event loop. Retain only objects that cross the pool boundary.
     auto  Pool  = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
     auto& Frame = State.Slots[GetCurrentFrameIndex()];
-    Frame.Residency->removeAllAllocations();
-    Frame.Resources.clear();
-    Frame.Samplers.clear();
-    Frame.DepthStates.clear();
-    Frame.ResidentTextures = 0;
-    Frame.Allocator->reset();
-    Frame.Feedback   = std::make_shared<std::promise<bool>>();
-    Frame.Completion = Frame.Feedback->get_future().share();
-    Frame.Command->beginCommandBuffer(Frame.Allocator.get());
-    Frame.Command->useResidencySet(Frame.Residency.get());
+    Frame.Begin();
     if (State.Layer) {
         const auto Extent = static_cast<MetalBackBuffer&>(*State.BackBuffer).GetExtent();
         if (Extent.Width > 0 && Extent.Height > 0) {
@@ -596,11 +565,11 @@ auto MetalRenderDevice::EndFrame() -> std::expected<RHIFrameCompletion, ErrorMes
     Options->addFeedbackHandler(MTL4::CommitFeedbackHandlerFunction(
         [Feedback = Frame.Feedback](MTL4::CommitFeedback* Result) -> void { Feedback->set_value(!Result->error()); }));
     if (State.Drawable)
-        State.Queue->wait(State.Drawable.get());
+        State.Context.Queue->wait(State.Drawable.get());
     auto* Recorded = Frame.Command.get();
-    State.Queue->commit(&Recorded, 1, Options.get());
+    State.Context.Queue->commit(&Recorded, 1, Options.get());
     if (State.Drawable) {
-        State.Queue->signalDrawable(State.Drawable.get());
+        State.Context.Queue->signalDrawable(State.Drawable.get());
         State.Drawable->present();
         State.Drawable.reset();
     }
@@ -637,10 +606,10 @@ auto MetalRenderDevice::WaitIdle() -> std::expected<void, ErrorMessage> {
 
     // Cover native queue submissions as well as frames published through EndFrame.
     auto Pool  = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
-    auto Event = NS::TransferPtr(m_State->Device->newSharedEvent());
+    auto Event = NS::TransferPtr(m_State->Context.Device->newSharedEvent());
     if (!Event)
         return std::unexpected(ErrorMessage("Metal idle event unavailable"));
-    m_State->Queue->signalEvent(Event.get(), 1);
+    m_State->Context.Queue->signalEvent(Event.get(), 1);
     if (!Event->waitUntilSignaledValue(1, 60000))
         return std::unexpected(ErrorMessage("Metal queue idle timeout"));
     std::scoped_lock Lock(m_State->Mutex);
