@@ -92,10 +92,10 @@ auto RasterRenderer::OnDetach() -> void {
 
     const bool UseVertexInput = CVarRasterVertexInputDirect.Get();
     const auto Instances      = FilterInstances(Scene.Instances);
-    auto       TextureIndices = ResolveBindlessTextureIndices(Scene.Textures);
-    if (!TextureIndices)
-        return std::unexpected(TextureIndices.error().Append("Raster bindless texture resolution failed"));
-    const auto DrawData      = SceneGpuData::Create(Instances, Scene.Lights, *TextureIndices, true);
+    auto       TextureHandles = ResolveBindlessTextureHandles(Scene.Textures);
+    if (!TextureHandles)
+        return std::unexpected(TextureHandles.error().Append("Raster bindless texture resolution failed"));
+    const auto DrawData      = SceneGpuData::Create(Instances, Scene.Lights, *TextureHandles, true);
     const bool NeedsIndirect = !UseVertexInput || (Editor.SelectedEntity && !Editor.Views.empty());
     const auto IndirectCommands =
         NeedsIndirect ? BuildRasterIndirectCommands(DrawData) : std::vector<RHIDrawIndirectArgs>{};

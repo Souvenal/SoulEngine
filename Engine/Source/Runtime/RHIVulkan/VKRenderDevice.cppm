@@ -108,9 +108,10 @@ export class VulkanRenderDevice final : public RHIRenderDevice {
         return m_DescriptorManager.RegisterBindlessTextures(Textures);
     }
 
-    [[nodiscard]] auto FindBindlessTextureIndex(const RHIRef<RHITexture>& Texture) const
-        -> std::optional<Uint32> override {
-        return m_DescriptorManager.FindBindlessTextureIndex(Texture);
+    [[nodiscard]] auto FindBindlessTextureHandle(const RHIRef<RHITexture>& Texture) const
+        -> std::optional<RHIBindlessTextureHandle> override {
+        return m_DescriptorManager.FindBindlessTextureIndex(Texture).transform(
+            [](Uint32 Index) { return std::bit_cast<RHIBindlessTextureHandle>(std::array<Uint32, 2>{Index, 0}); });
     }
 
     /// @brief Upload initial data into a texture; forwards to the texture manager.

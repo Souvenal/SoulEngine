@@ -12,23 +12,23 @@ import std;
 
 namespace SoulEngine {
 
-[[nodiscard]] auto ResolveBindlessTextureIndices(std::span<const RHIRef<RHITexture>> Textures)
-    -> std::expected<std::unordered_map<Uint64, Uint32>, ErrorMessage> {
+[[nodiscard]] auto ResolveBindlessTextureHandles(std::span<const RHIRef<RHITexture>> Textures)
+    -> std::expected<std::unordered_map<Uint64, RHIBindlessTextureHandle>, ErrorMessage> {
     auto&                           Device  = RHIRenderDevice::Get();
     std::vector<RHIRef<RHITexture>> Missing = {};
     for (const auto& Texture : Textures)
-        if (Texture && !Device.FindBindlessTextureIndex(Texture))
+        if (Texture && !Device.FindBindlessTextureHandle(Texture))
             Missing.push_back(Texture);
     if (!Missing.empty())
         if (auto R = Device.RegisterBindlessTextures(Missing); !R)
             return std::unexpected(R.error().Append("Bindless texture registration failed"));
 
-    std::unordered_map<Uint64, Uint32> Result = {};
+    std::unordered_map<Uint64, RHIBindlessTextureHandle> Result = {};
     Result.reserve(Textures.size());
     for (const auto& Texture : Textures)
         if (Texture)
-            if (const auto Index = Device.FindBindlessTextureIndex(Texture))
-                Result.emplace(Texture->GetId(), *Index);
+            if (const auto Handle = Device.FindBindlessTextureHandle(Texture))
+                Result.emplace(Texture->GetId(), *Handle);
     return Result;
 }
 

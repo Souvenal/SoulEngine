@@ -97,7 +97,10 @@ TEST_F(SpecializationConstantTest, SpirvEmitsSpecConstants) {
     auto Result = CompileComputeForReflection(ShaderPath("ReflectionSpecializationConstants.slang"));
     ASSERT_TRUE(Result.has_value()) << Result.error().ToString();
 
-    const auto& Code = Result->Code;
+    ASSERT_EQ(Result->Code.Target, ShaderTarget::SPIRV);
+    ASSERT_EQ(Result->Code.Data.size() % sizeof(Uint32), 0U);
+    const auto Code =
+        std::span(reinterpret_cast<const Uint32*>(Result->Code.Data.data()), Result->Code.Data.size() / sizeof(Uint32));
     ASSERT_GE(Code.size(), 5UL);
     EXPECT_EQ(Code[0], 0x07230203UL);
 

@@ -43,9 +43,100 @@ struct ReflectionCursor {
 struct ReflectionSinks {
     slang::ShaderReflection*                      ProgramLayout           = nullptr;
     std::map<Uint32, std::vector<ShaderBinding>>* BindingsBySet           = nullptr;
+    std::map<Uint32, std::vector<ShaderBinding>>* StageBindingsBySet      = nullptr;
     std::vector<ShaderPushConstant>*              PushConstants           = nullptr;
     std::vector<ShaderSpecializationConstant>*    SpecializationConstants = nullptr;
 };
+
+[[nodiscard]] auto AppendPath(const String& Prefix, const char* Name) -> String;
+
+[[nodiscard]] auto ToUint32LayoutValue(size_t Value, StringView ParameterPath, StringView Property)
+    -> std::expected<Uint32, ErrorMessage> {
+    if (Value == SLANG_UNKNOWN_SIZE || Value == SLANG_UNBOUNDED_SIZE || Value > std::numeric_limits<Uint32>::max())
+        return std::unexpected(ErrorMessage(Format("Buffer member '{}' has unsupported {}", ParameterPath, Property)));
+    return static_cast<Uint32>(Value);
+}
+
+[[nodiscard]] auto CollectBufferMembers(slang::TypeLayoutReflection*     TypeLayout,
+                                        slang::ParameterCategory         Category,
+                                        const String&                    ParentPath,
+                                        size_t                           ParentOffset,
+                                        std::vector<ShaderBufferMember>& Members) -> std::expected<void, ErrorMessage> {
+    TypeLayout = StripArrayTypeLayout(TypeLayout);
+    if (!TypeLayout || TypeLayout->getKind() != slang::TypeReflection::Kind::Struct)
+        return {};
+
+    for (unsigned Index = 0; Index < TypeLayout->getFieldCount(); ++Index) {
+        auto* Field = TypeLayout->getFieldByIndex(Index);
+        if (!Field || !Field->getTypeLayout())
+            continue;
+        const String Path   = AppendPath(ParentPath, Field->getName());
+        const auto   Offset = Field->getOffset(Category);
+        if (Offset == SLANG_UNKNOWN_SIZE || Offset == SLANG_UNBOUNDED_SIZE ||
+            ParentOffset > std::numeric_limits<Uint32>::max() ||
+            Offset > std::numeric_limits<Uint32>::max() - ParentOffset)
+            return std::unexpected(ErrorMessage(Format("Buffer member '{}' has unsupported offset", Path)));
+        auto Size = ToUint32LayoutValue(Field->getTypeLayout()->getSize(Category), Path, "size");
+        if (!Size)
+            return std::unexpected(std::move(Size.error()));
+        const auto FieldOffset = static_cast<Uint32>(ParentOffset + Offset);
+        auto       Stride      = ToUint32LayoutValue(Field->getTypeLayout()->getStride(Category), Path, "stride");
+        if (!Stride)
+            return std::unexpected(std::move(Stride.error()));
+        Members.push_back({.ParameterPath = Path,
+                           .ValueType     = ToShaderValueType(Field->getTypeLayout()),
+                           .Offset        = FieldOffset,
+                           .Size          = *Size,
+                           .Stride        = *Stride});
+        if (Field->getTypeLayout()->getKind() == slang::TypeReflection::Kind::Struct) {
+            if (auto R = CollectBufferMembers(Field->getTypeLayout(), Category, Path, FieldOffset, Members); !R)
+                return R;
+        }
+    }
+    return {};
+}
+
+[[nodiscard]] auto ExtractBufferLayout(slang::TypeLayoutReflection* TypeLayout,
+                                       slang::ParameterCategory     Category,
+                                       const String& ParameterPath) -> std::expected<ShaderBufferLayout, ErrorMessage> {
+    if (!TypeLayout)
+        return std::unexpected(ErrorMessage(Format("Buffer '{}' is missing its type layout", ParameterPath)));
+    if (TypeLayout->getKind() == slang::TypeReflection::Kind::Resource) {
+        auto* ElementLayout = TypeLayout->getElementTypeLayout();
+        if (!ElementLayout)
+            return std::unexpected(ErrorMessage(Format("Buffer '{}' is missing its element layout", ParameterPath)));
+        constexpr auto ElementCategory = slang::ParameterCategory::Uniform;
+        auto Size = ToUint32LayoutValue(ElementLayout->getSize(ElementCategory), ParameterPath, "element size");
+        if (!Size)
+            return std::unexpected(std::move(Size.error()));
+        auto Stride = ToUint32LayoutValue(ElementLayout->getStride(ElementCategory), ParameterPath, "element stride");
+        if (!Stride)
+            return std::unexpected(std::move(Stride.error()));
+        ShaderBufferLayout Layout{.Size = *Size, .Stride = *Stride};
+        if (ElementLayout->getKind() == slang::TypeReflection::Kind::Struct) {
+            if (auto R = CollectBufferMembers(ElementLayout, ElementCategory, ParameterPath, 0, Layout.Members); !R)
+                return std::unexpected(R.error());
+        }
+        return Layout;
+    }
+    auto* ContentLayout = TypeLayout->getKind() == slang::TypeReflection::Kind::ConstantBuffer
+                              ? TypeLayout->getElementTypeLayout()
+                              : TypeLayout;
+    if (!ContentLayout)
+        return std::unexpected(ErrorMessage(Format("Buffer '{}' is missing its content layout", ParameterPath)));
+    auto Size = ToUint32LayoutValue(ContentLayout->getSize(Category), ParameterPath, "size");
+    if (!Size)
+        return std::unexpected(std::move(Size.error()));
+    auto Stride = ToUint32LayoutValue(ContentLayout->getStride(Category), ParameterPath, "stride");
+    if (!Stride)
+        return std::unexpected(std::move(Stride.error()));
+    ShaderBufferLayout Layout{.Size = *Size, .Stride = *Stride};
+    if (ContentLayout->getKind() == slang::TypeReflection::Kind::Struct) {
+        if (auto R = CollectBufferMembers(ContentLayout, Category, ParameterPath, 0, Layout.Members); !R)
+            return std::unexpected(R.error());
+    }
+    return Layout;
+}
 
 enum class ReflectionVisitMode {
     Full,             // global-scope parameters: bindings + push constants
@@ -277,13 +368,35 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
         // Keep the final set coordinate on the group and the slot coordinate on the binding.
         const auto SetIndex =
             static_cast<Uint32>(SpaceIndex != UnknownBindingIndex ? Parent.Set + SpaceIndex : Parent.Set);
-        (*Sinks.BindingsBySet)[SetIndex].push_back(ShaderBinding{
+        std::optional<ShaderBufferLayout> BufferLayout;
+        bool                              bHasBufferValueLayout = Shape->Type == ShaderResourceType::ConstantBuffer;
+        if (Shape->Type == ShaderResourceType::StorageBuffer &&
+            LeafLayout->getKind() == slang::TypeReflection::Kind::Resource) {
+            const auto BaseResourceShape = static_cast<SlangResourceShapeIntegral>(LeafLayout->getResourceShape()) &
+                                           static_cast<SlangResourceShapeIntegral>(SLANG_RESOURCE_BASE_SHAPE_MASK);
+            bHasBufferValueLayout =
+                BaseResourceShape == static_cast<SlangResourceShapeIntegral>(SLANG_STRUCTURED_BUFFER);
+        }
+        if (bHasBufferValueLayout) {
+            const auto Category = Shape->Type == ShaderResourceType::ConstantBuffer
+                                      ? slang::ParameterCategory::Uniform
+                                      : slang::ParameterCategory::ShaderResource;
+            auto       Layout   = ExtractBufferLayout(LeafLayout, Category, Path);
+            if (!Layout)
+                return std::unexpected(Layout.error());
+            BufferLayout = std::move(*Layout);
+        }
+        const ShaderBinding Binding{
             .ParameterPath = Path,
             .BindingIndex  = static_cast<Uint32>(Parent.BindingBase + SlotIndex),
             .Type          = Shape->Type,
             .Access        = Shape->Access,
             .ArrayCount    = *ArrayCount,
-        });
+            .BufferLayout  = std::move(BufferLayout),
+        };
+        (*Sinks.BindingsBySet)[SetIndex].push_back(Binding);
+        if (Sinks.StageBindingsBySet)
+            (*Sinks.StageBindingsBySet)[SetIndex].push_back(Binding);
         return {};
     }
     }
@@ -292,6 +405,7 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
 [[nodiscard]] auto CollectProgramInterface(slang::ShaderReflection*                      ProgramLayout,
                                            std::span<slang::EntryPointReflection* const> EntryPoints,
                                            std::vector<ShaderBindingSet>&                BindingSets,
+                                           std::vector<ShaderStageBindings>&             StageBindings,
                                            std::vector<ShaderPushConstant>&              PushConstants,
                                            std::vector<ShaderSpecializationConstant>&    SpecializationConstants)
     -> std::expected<void, ErrorMessage> {
@@ -320,6 +434,21 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
     for (auto* EntryPoint : EntryPoints) {
         if (!EntryPoint)
             return std::unexpected(ErrorMessage("Shader reflection contains a null entry point"));
+        std::map<Uint32, std::vector<ShaderBinding>> StageBindingsBySet;
+        ReflectionSinks                              StageSinks{.ProgramLayout           = ProgramLayout,
+                                                                .BindingsBySet           = &StageBindingsBySet,
+                                                                .StageBindingsBySet      = &StageBindingsBySet,
+                                                                .PushConstants           = &PushConstants,
+                                                                .SpecializationConstants = &SpecializationConstants};
+        for (unsigned Index = 0; Index < EntryPoint->getParameterCount(); ++Index) {
+            if (auto R = VisitVariable(EntryPoint->getParameterByIndex(Index),
+                                       ReflectionCursor{},
+                                       StageSinks,
+                                       ReflectionVisitMode::Full,
+                                       /*bAllowParameterBlock=*/true);
+                !R)
+                return R;
+        }
         for (unsigned Index = 0; Index < EntryPoint->getParameterCount(); ++Index) {
             if (auto R = VisitVariable(EntryPoint->getParameterByIndex(Index),
                                        ReflectionCursor{},
@@ -328,6 +457,38 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
                                        /*bAllowParameterBlock=*/false);
                 !R)
                 return R;
+        }
+        std::vector<ShaderPushConstant> StagePushConstants;
+        ReflectionSinks                 StagePushSinks{.ProgramLayout           = ProgramLayout,
+                                                       .PushConstants           = &StagePushConstants,
+                                                       .SpecializationConstants = &SpecializationConstants};
+        for (unsigned Index = 0; Index < EntryPoint->getParameterCount(); ++Index) {
+            if (auto R = VisitVariable(EntryPoint->getParameterByIndex(Index),
+                                       ReflectionCursor{},
+                                       StagePushSinks,
+                                       ReflectionVisitMode::PushConstantsOnly,
+                                       /*bAllowParameterBlock=*/false);
+                !R)
+                return R;
+        }
+        for (auto& [SetIndex, Bindings] : StageBindingsBySet) {
+            std::ranges::sort(Bindings, {}, &ShaderBinding::BindingIndex);
+            const auto Stage    = ToShaderStage(EntryPoint->getStage());
+            auto       StageSet = std::ranges::find(StageBindings, Stage, &ShaderStageBindings::Stage);
+            if (StageSet == StageBindings.end()) {
+                StageBindings.push_back({.Stage = Stage});
+                StageSet = std::prev(StageBindings.end());
+            }
+            StageSet->BindingSets.push_back({.SetIndex = SetIndex, .Bindings = std::move(Bindings)});
+        }
+        if (!StagePushConstants.empty()) {
+            const auto Stage    = ToShaderStage(EntryPoint->getStage());
+            auto       StageSet = std::ranges::find(StageBindings, Stage, &ShaderStageBindings::Stage);
+            if (StageSet == StageBindings.end()) {
+                StageBindings.push_back({.Stage = Stage});
+                StageSet = std::prev(StageBindings.end());
+            }
+            StageSet->PushConstants = std::move(StagePushConstants);
         }
     }
 
@@ -417,16 +578,19 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
     // Vertex inputs come specifically from the vertex entry point because fragment inputs are interpolants,
     // not CPU vertex-buffer attributes.
     std::vector<ShaderBindingSet>             BindingSets;
+    std::vector<ShaderStageBindings>          StageBindings;
     std::vector<ShaderPushConstant>           PushConstants;
     std::vector<ShaderSpecializationConstant> SpecializationConstants;
     const std::array                          EntryPoints{VertexEntryPoint, FragmentEntryPoint};
-    return CollectProgramInterface(ProgramLayout, EntryPoints, BindingSets, PushConstants, SpecializationConstants)
+    return CollectProgramInterface(
+               ProgramLayout, EntryPoints, BindingSets, StageBindings, PushConstants, SpecializationConstants)
         .and_then([VertexEntryPoint]() -> std::expected<std::vector<ShaderVertexInputAttribute>, ErrorMessage> {
             return ExtractVertexInputs(VertexEntryPoint);
         })
         .transform([&](std::vector<ShaderVertexInputAttribute>&& VertexInputs) {
             return ShaderReflection{
                 .BindingSets             = std::move(BindingSets),
+                .StageBindings           = std::move(StageBindings),
                 .PushConstants           = std::move(PushConstants),
                 .VertexInputs            = std::move(VertexInputs),
                 .SpecializationConstants = std::move(SpecializationConstants),
@@ -443,6 +607,7 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
     return CollectProgramInterface(ProgramLayout,
                                    EntryPoints,
                                    Reflection.BindingSets,
+                                   Reflection.StageBindings,
                                    Reflection.PushConstants,
                                    Reflection.SpecializationConstants)
         .transform([&] {

@@ -15,7 +15,7 @@ namespace SoulEngine {
 
 /// @brief Hold device-wide descriptor indices and immutable GPU snapshots across frame submissions.
 export struct MetalTextureHeap {
-    std::mutex                         Mutex;
+    mutable std::mutex                 Mutex;
     std::unordered_map<Uint64, Uint32> Indices;
     std::vector<RHIRef<RHITexture>>    Images;
     NS::SharedPtr<MTL::Buffer>         Table;

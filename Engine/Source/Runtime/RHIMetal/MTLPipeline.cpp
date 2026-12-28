@@ -109,16 +109,22 @@ auto MetalGraphicsPipeline::Create(const RHIGraphicsPipelineDesc& Desc, MTL::Dev
         State.Rasterizer.LineWidth != 1)
         return std::unexpected(ErrorMessage("Unsupported Metal graphics state"));
     const auto& Program = Desc.Program;
-    auto        Vertex  = CompileMetalStage(Device,
-                                            Program.Code,
-                                            Program.VertexEntryPointName,
-                                            ShaderStage::Vertex,
-                                            Program.Reflection,
-                                            State.SpecializationConstants);
+    if (Program.Code.Target != ShaderTarget::SPIRV || Program.Code.Data.empty() ||
+        Program.Code.Data.size() % sizeof(Uint32))
+        return std::unexpected(ErrorMessage("Metal SPIRV-Cross path requires SPIR-V shader code"));
+    std::vector<Uint32> CodeWords(Program.Code.Data.size() / sizeof(Uint32));
+    std::memcpy(CodeWords.data(), Program.Code.Data.data(), Program.Code.Data.size());
+    const std::span<const Uint32> Words(CodeWords);
+    auto                          Vertex = CompileMetalStage(Device,
+                                                             Words,
+                                                             Program.VertexEntryPointName,
+                                                             ShaderStage::Vertex,
+                                                             Program.Reflection,
+                                                             State.SpecializationConstants);
     if (!Vertex)
         return std::unexpected(Vertex.error().Append(String(Name)));
     auto Fragment = CompileMetalStage(Device,
-                                      Program.Code,
+                                      Words,
                                       Program.FragmentEntryPointName,
                                       ShaderStage::Fragment,
                                       Program.Reflection,
@@ -286,12 +292,18 @@ auto MetalComputePipeline::Create(const RHIComputePipelineDesc& Desc, MTL::Devic
     -> std::expected<RHIRef<RHIComputePipeline>, ErrorMessage> {
     auto        Pool    = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
     const auto& Program = Desc.Program;
-    auto        Stage   = CompileMetalStage(Device,
-                                            Program.Code,
-                                            Program.ComputeEntryPointName,
-                                            ShaderStage::Compute,
-                                            Program.Reflection,
-                                            Desc.State.SpecializationConstants);
+    if (Program.Code.Target != ShaderTarget::SPIRV || Program.Code.Data.empty() ||
+        Program.Code.Data.size() % sizeof(Uint32))
+        return std::unexpected(ErrorMessage("Metal SPIRV-Cross path requires SPIR-V shader code"));
+    std::vector<Uint32> CodeWords(Program.Code.Data.size() / sizeof(Uint32));
+    std::memcpy(CodeWords.data(), Program.Code.Data.data(), Program.Code.Data.size());
+    const std::span<const Uint32> Words(CodeWords);
+    auto                          Stage = CompileMetalStage(Device,
+                                                            Words,
+                                                            Program.ComputeEntryPointName,
+                                                            ShaderStage::Compute,
+                                                            Program.Reflection,
+                                                            Desc.State.SpecializationConstants);
     if (!Stage)
         return std::unexpected(Stage.error().Append(String(Name)));
     NS::Error* Error = nullptr;

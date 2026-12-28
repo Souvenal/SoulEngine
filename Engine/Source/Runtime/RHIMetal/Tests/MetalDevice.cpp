@@ -73,6 +73,33 @@ TEST(MetalDevice, ReadsBackGpuFill) {
     EXPECT_TRUE(Device->Shutdown());
 }
 
+TEST(MetalDevice, LoadsSlangMetalLibraryBinary) {
+    const char* Root = std::getenv("SOUL_ENGINE_TEST_SOURCE_DIR");
+    ASSERT_NE(Root, nullptr);
+    auto Program = ShaderCompiler::Get().CompileCompute(ComputeCompileDesc{
+        .Compute = {.SourcePath = Path(Root) / "WritePixels.slang", .EntryPoint = "writePixels"},
+        .Target  = ShaderTarget::MetalLib,
+    });
+    ASSERT_TRUE(Program) << Program.error().ToString();
+    ASSERT_EQ(Program->Code.Target, ShaderTarget::MetalLib);
+    ASSERT_FALSE(Program->Code.Data.empty());
+
+    auto Device = RHIBackendFactory::Get().Create("Metal");
+    ASSERT_TRUE(Device);
+    ASSERT_TRUE(Device->Initialize(nullptr));
+    auto* Native = static_cast<MetalRenderDevice&>(*Device).GetCommandQueue()->device();
+    auto  Data   = dispatch_data_create(
+        Program->Code.Data.data(), Program->Code.Data.size(), nullptr, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+    ASSERT_NE(Data, nullptr);
+    NS::Error* Error   = nullptr;
+    auto       Library = NS::TransferPtr(Native->newLibrary(Data, &Error));
+    dispatch_release(Data);
+    ASSERT_TRUE(Library) << (Error ? Error->localizedDescription()->utf8String() : "Metal library load failed");
+    auto* Name = NS::String::string(Program->ComputeEntryPointName.c_str(), NS::UTF8StringEncoding);
+    EXPECT_NE(Library->newFunction(Name), nullptr);
+    EXPECT_TRUE(Device->Shutdown());
+}
+
 TEST(MetalDevice, PresentsWindowFrames) {
     auto Window = CreateWindowSystem();
     ASSERT_TRUE(Window) << Window.error().ToString();

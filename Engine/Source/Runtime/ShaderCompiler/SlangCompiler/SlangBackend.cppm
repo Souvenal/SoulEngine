@@ -17,8 +17,8 @@ namespace SoulEngine {
 
 /// @brief Concrete shader compiler backed by the Slang C++ API.
 ///
-/// Pipeline compiles load requested modules, compose them with all entry points, then emit SPIR-V and linked
-/// pipeline reflection. Initialization creates the global session on the first compile request.
+/// Graphics and compute emit SPIR-V, DXIL, or MetalLib with target-specific compiler output.
+/// Ray tracing currently targets Vulkan only.
 export class SlangBackend final : public IShaderBackend {
   public:
     SlangBackend() = default;

@@ -27,29 +27,13 @@ import std;
 
 namespace SoulEngine {
 
-/// @brief Keep metal-cpp ownership private and release the queue before its device.
-struct MetalRenderDevice::NativeState {
-    MetalContext                                                                       Context;
-    MetalSwapchain                                                                     Swapchain;
-    MetalImGuiRenderer                                                                 Overlay;
-    MetalFrameContext*                                                                 Active = nullptr;
-    std::vector<std::function<void(MetalFrameContext&, MTL4::ComputeCommandEncoder&)>> Uploads;
-
-    MetalBlitPipelines BlitPipelines;
-    MetalTextureHeap   Heap;
-
-    // Render can wait on a slot concurrently with RHI publishing its next submission.
-    std::mutex                            Mutex;
-    std::vector<MetalFrameContext>        Slots;
-    std::vector<std::shared_future<bool>> Published;
-    Uint64                                Submitted = 0;
-};
-
-MetalRenderDevice::MetalRenderDevice()  = default;
-MetalRenderDevice::~MetalRenderDevice() = default;
+MetalRenderDevice::MetalRenderDevice() = default;
+MetalRenderDevice::~MetalRenderDevice() {
+    (void)Shutdown();
+}
 
 auto MetalRenderDevice::Initialize(IWindowSystem* WindowSys) -> std::expected<void, ErrorMessage> {
-    if (m_State)
+    if (m_Context.Device)
         return std::unexpected(ErrorMessage("Metal device is already initialized"));
 
     // Publish both objects together so a failed attempt leaves the device ready to retry.
@@ -63,22 +47,20 @@ auto MetalRenderDevice::Initialize(IWindowSystem* WindowSys) -> std::expected<vo
     auto Slots = MetalFrameContext::CreateSlots(*Context->Device.get(), Count);
     if (!Slots)
         return std::unexpected(Slots.error());
-    auto State     = std::make_unique<NativeState>();
-    State->Context = std::move(*Context);
-    State->Slots   = std::move(*Slots);
-    State->Published.resize(Count);
+    m_Context = std::move(*Context);
+    m_Slots   = std::move(*Slots);
+    m_Published.resize(Count);
     if (WindowSys) {
         if (WindowSys->GetType() != WindowSystemType::Glfw || !WindowSys->IsValid())
             return std::unexpected(ErrorMessage("Metal requires a live GLFW window"));
         auto& Window = static_cast<GlfwWindowSystem&>(*WindowSys);
-        if (auto R = State->Swapchain.Initialize(Window, *State->Context.Queue.get()); !R)
+        if (auto R = m_Swapchain.Initialize(Window, *m_Context.Queue.get()); !R)
             return R;
-        if (auto R = State->Overlay.Initialize(*State->Context.Queue.get(), Window.GetNativeHandle(), Count); !R) {
-            State->Swapchain.Shutdown();
+        if (auto R = m_Overlay.Initialize(*m_Context.Queue.get(), Window.GetNativeHandle(), Count); !R) {
+            m_Swapchain.Shutdown();
             return R;
         }
     }
-    m_State = std::move(State);
     return {};
 }
 
@@ -87,47 +69,47 @@ auto MetalRenderDevice::GetBackendType() const -> RHIBackendType {
 }
 
 auto MetalRenderDevice::GetCommandQueue() const -> MTL4::CommandQueue* {
-    return m_State ? m_State->Context.Queue.get() : nullptr;
+    return m_Context.Device ? m_Context.Queue.get() : nullptr;
 }
 
 auto MetalRenderDevice::CreateBuffer(StringView Name, const RHIBufferDesc& Desc)
     -> std::expected<RHIRef<RHIBuffer>, ErrorMessage> {
-    if (!m_State)
+    if (!m_Context.Device)
         return std::unexpected(ErrorMessage("Metal device is inactive"));
-    return MetalBuffer::Create(*m_State->Context.Device.get(), Name, Desc);
+    return MetalBuffer::Create(*m_Context.Device.get(), Name, Desc);
 }
 
 auto MetalRenderDevice::CreateTexture(StringView Name, const RHITextureDesc& Desc)
     -> std::expected<RHIRef<RHITexture>, ErrorMessage> {
-    if (!m_State)
+    if (!m_Context.Device)
         return std::unexpected(ErrorMessage("Metal device is inactive"));
-    return MetalTexture::Create(*m_State->Context.Device.get(), Name, Desc);
+    return MetalTexture::Create(*m_Context.Device.get(), Name, Desc);
 }
 
 auto MetalRenderDevice::CreateSampler(StringView Name, const RHISamplerDesc& Desc)
     -> std::expected<RHIRef<RHISampler>, ErrorMessage> {
-    if (!m_State)
+    if (!m_Context.Device)
         return std::unexpected(ErrorMessage("Metal device is inactive"));
-    return MetalSampler::Create(*m_State->Context.Device.get(), Name, Desc);
+    return MetalSampler::Create(*m_Context.Device.get(), Name, Desc);
 }
 
 auto MetalRenderDevice::CreateReadback(StringView Name, Uint64 SizeBytes)
     -> std::expected<RHIRef<RHIReadback>, ErrorMessage> {
-    if (!m_State || !SizeBytes)
+    if (!m_Context.Device || !SizeBytes)
         return std::unexpected(ErrorMessage("Metal readback requires an active device and nonzero capacity"));
-    return MetalReadback::Create(*m_State->Context.Device.get(), Name, SizeBytes, m_State->Slots.size() + 1);
+    return MetalReadback::Create(*m_Context.Device.get(), Name, SizeBytes, m_Slots.size() + 1);
 }
 
 auto MetalRenderDevice::UploadBuffer(RHIRef<RHIBuffer> Buffer, std::span<const std::byte> Data)
     -> std::expected<void, ErrorMessage> {
-    if (!m_State || !Buffer || Data.size() != Buffer->GetSize())
+    if (!m_Context.Device || !Buffer || Data.size() != Buffer->GetSize())
         return std::unexpected(ErrorMessage("Metal buffer upload requires the complete allocation"));
     auto Snapshot =
-        NS::TransferPtr(m_State->Context.Device->newBuffer(Data.data(), Data.size(), MTL::ResourceStorageModeShared));
+        NS::TransferPtr(m_Context.Device->newBuffer(Data.data(), Data.size(), MTL::ResourceStorageModeShared));
     if (!Snapshot)
         return std::unexpected(ErrorMessage("Metal buffer staging allocation failed"));
     return TaskGraph::Get().EnqueueFrameTask(ThreadQueue::RHI, [this, Buffer, Snapshot] {
-        m_State->Uploads.emplace_back(
+        m_Uploads.emplace_back(
             [Buffer, Snapshot](MetalFrameContext& Frame, MTL4::ComputeCommandEncoder& Encoder) -> void {
                 Encoder.copyFromBuffer(Frame.Use(Snapshot.get()),
                                        0,
@@ -140,7 +122,7 @@ auto MetalRenderDevice::UploadBuffer(RHIRef<RHIBuffer> Buffer, std::span<const s
 
 auto MetalRenderDevice::UploadTexture(RHIRef<RHITexture> Texture, std::span<const std::byte> Data)
     -> std::expected<void, ErrorMessage> {
-    if (!m_State || !Texture || Texture == m_State->Swapchain.GetBackBuffer() ||
+    if (!m_Context.Device || !Texture || Texture == m_Swapchain.GetBackBuffer() ||
         Texture->GetFormat() == RHIFormat::D32_SFLOAT || Texture->GetFormat() == RHIFormat::D32_SFLOAT_S8_UINT)
         return std::unexpected(ErrorMessage("Metal upload requires an allocated color texture"));
     const auto Row = Uint64(Texture->GetWidth()) * Texture->GetChannels();
@@ -148,11 +130,11 @@ auto MetalRenderDevice::UploadTexture(RHIRef<RHITexture> Texture, std::span<cons
         Texture->GetChannels() != GetMetalFormat(Texture->GetFormat()).Bytes)
         return std::unexpected(ErrorMessage("Metal texture upload requires tightly packed mip zero"));
     auto Snapshot =
-        NS::TransferPtr(m_State->Context.Device->newBuffer(Data.data(), Data.size(), MTL::ResourceStorageModeShared));
+        NS::TransferPtr(m_Context.Device->newBuffer(Data.data(), Data.size(), MTL::ResourceStorageModeShared));
     if (!Snapshot)
         return std::unexpected(ErrorMessage("Metal texture staging allocation failed"));
     return TaskGraph::Get().EnqueueFrameTask(ThreadQueue::RHI, [this, Texture, Snapshot, Row] {
-        m_State->Uploads.emplace_back(
+        m_Uploads.emplace_back(
             [Texture, Snapshot, Row](MetalFrameContext& Frame, MTL4::ComputeCommandEncoder& Encoder) -> void {
                 auto* Image = Frame.Use(static_cast<MetalTexture&>(*Texture).GetTexture());
                 Encoder.copyFromBuffer(Frame.Use(Snapshot.get()),
@@ -174,146 +156,142 @@ auto MetalRenderDevice::UploadTexture(RHIRef<RHITexture> Texture, std::span<cons
 
 auto MetalRenderDevice::RegisterBindlessTextures(std::span<const RHIRef<RHITexture>> Textures)
     -> std::expected<void, ErrorMessage> {
-    if (!m_State)
+    if (!m_Context.Device)
         return std::unexpected(ErrorMessage("Metal device is inactive"));
     for (const auto& Texture : Textures)
-        if (!Texture || Texture == m_State->Swapchain.GetBackBuffer() ||
+        if (!Texture || Texture == m_Swapchain.GetBackBuffer() ||
             !magic_enum::enum_flags_test(Texture->GetUsage(), RHITextureUsage::Sampled))
             return std::unexpected(ErrorMessage("Metal bindless textures must be ready and sampleable"));
     return TaskGraph::Get().EnqueueFrameTask(
-        ThreadQueue::RHI,
-        [this, Images = std::vector(Textures.begin(), Textures.end())] { m_State->Heap.Register(Images); });
+        ThreadQueue::RHI, [this, Images = std::vector(Textures.begin(), Textures.end())] { m_Heap.Register(Images); });
 }
 
-auto MetalRenderDevice::FindBindlessTextureIndex(const RHIRef<RHITexture>& Texture) const -> std::optional<Uint32> {
-    if (!m_State || !Texture)
+auto MetalRenderDevice::FindBindlessTextureHandle(const RHIRef<RHITexture>& Texture) const
+    -> std::optional<RHIBindlessTextureHandle> {
+    if (!m_Context.Device || !Texture)
         return std::nullopt;
-    auto&            Heap = m_State->Heap;
+    auto&            Heap = m_Heap;
     std::scoped_lock Lock(Heap.Mutex);
     if (const auto It = Heap.Indices.find(Texture->GetId()); It != Heap.Indices.end())
-        return It->second;
+        return std::bit_cast<RHIBindlessTextureHandle>(std::array<Uint32, 2>{It->second, 0});
     return std::nullopt;
 }
 
 auto MetalRenderDevice::CreateGraphicsPipeline(StringView Name, const RHIGraphicsPipelineDesc& Desc)
     -> std::expected<RHIRef<RHIGraphicsPipeline>, ErrorMessage> {
-    if (!m_State)
+    if (!m_Context.Device)
         return std::unexpected(ErrorMessage("Metal device is inactive"));
-    return MetalGraphicsPipeline::Create(Desc, *m_State->Context.Device.get(), Name);
+    return MetalGraphicsPipeline::Create(Desc, *m_Context.Device.get(), Name);
 }
 
 auto MetalRenderDevice::CreateComputePipeline(StringView Name, const RHIComputePipelineDesc& Desc)
     -> std::expected<RHIRef<RHIComputePipeline>, ErrorMessage> {
-    if (!m_State)
+    if (!m_Context.Device)
         return std::unexpected(ErrorMessage("Metal device is inactive"));
-    return MetalComputePipeline::Create(Desc, *m_State->Context.Device.get(), Name);
+    return MetalComputePipeline::Create(Desc, *m_Context.Device.get(), Name);
 }
 
 auto MetalRenderDevice::GetBackBuffer() const -> RHIRef<RHITexture> {
-    return m_State ? m_State->Swapchain.GetBackBuffer() : nullptr;
+    return m_Context.Device ? m_Swapchain.GetBackBuffer() : nullptr;
 }
 
 auto MetalRenderDevice::GetCurrentFrameIndex() const -> Uint32 {
-    return m_State ? static_cast<Uint32>(m_State->Submitted % m_State->Slots.size()) : 0;
+    return m_Context.Device ? static_cast<Uint32>(m_Submitted % m_Slots.size()) : 0;
 }
 
 auto MetalRenderDevice::BeginFrame() -> std::expected<void, ErrorMessage> {
-    if (!m_State || m_State->Active)
+    if (!m_Context.Device || m_Active)
         return std::unexpected(ErrorMessage("Metal BeginFrame requires an idle frame"));
-    auto& State = *m_State;
-    if (State.Submitted >= State.Slots.size()) {
-        if (auto R = WaitFinish({.Value = State.Submitted - State.Slots.size() + 1}); !R)
+    auto& State = *this;
+    if (State.m_Submitted >= State.m_Slots.size()) {
+        if (auto R = WaitFinish({.Value = State.m_Submitted - State.m_Slots.size() + 1}); !R)
             return R;
     }
 
     // The RHI thread has no AppKit event loop. Retain only objects that cross the pool boundary.
     auto  Pool  = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
-    auto& Frame = State.Slots[GetCurrentFrameIndex()];
+    auto& Frame = State.m_Slots[GetCurrentFrameIndex()];
     Frame.Begin();
-    State.Swapchain.Acquire();
-    State.Active = &Frame;
+    State.m_Swapchain.Acquire();
+    State.m_Active = &Frame;
     return {};
 }
 
 auto MetalRenderDevice::Tick() -> std::expected<void, ErrorMessage> {
-    if (!m_State || !m_State->Active)
+    if (!m_Context.Device || !m_Active)
         return std::unexpected(ErrorMessage("Metal Tick requires an active frame"));
-    if (!m_State->Uploads.empty()) {
+    if (!m_Uploads.empty()) {
         // Stage this frame's writes together before any graphics or compute consumers.
         auto  Pool    = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
-        auto* Encoder = m_State->Active->Command->computeCommandEncoder();
+        auto* Encoder = m_Active->Command->computeCommandEncoder();
         if (!Encoder)
             return std::unexpected(ErrorMessage("Metal upload encoder unavailable"));
         SynchronizeMetal(*Encoder, MTL::StageBlit);
         bool First = true;
-        for (const auto& Upload : m_State->Uploads) {
+        for (const auto& Upload : m_Uploads) {
             // Two uploads can target the same allocation in one tick.
             if (!First)
                 Encoder->barrierAfterEncoderStages(MTL::StageBlit, MTL::StageBlit, MTL4::VisibilityOptionDevice);
             First = false;
-            Upload(*m_State->Active, *Encoder);
+            Upload(*m_Active, *Encoder);
         }
         Encoder->endEncoding();
-        m_State->Uploads.clear();
+        m_Uploads.clear();
     }
     return {};
 }
 
 auto MetalRenderDevice::Execute(RenderResult& Result) -> std::expected<void, ErrorMessage> {
-    if (!m_State || !m_State->Active)
+    if (!m_Context.Device || !m_Active)
         return std::unexpected(ErrorMessage("Metal Execute requires an active frame"));
-    auto& Frame    = *m_State->Active;
+    auto& Frame    = *m_Active;
     auto  Pool     = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
-    auto* Drawable = m_State->Swapchain.GetTexture();
-    if (auto R = EncodeMetalCommands(Frame,
-                                     Result.PassGraphs,
-                                     m_State->Heap,
-                                     m_State->BlitPipelines,
-                                     m_State->Swapchain.GetBackBuffer(),
-                                     Drawable);
+    auto* Drawable = m_Swapchain.GetTexture();
+    if (auto R = EncodeMetalCommands(
+            Frame, Result.PassGraphs, m_Heap, m_BlitPipelines, m_Swapchain.GetBackBuffer(), Drawable);
         !R)
         return R;
     if (const auto& Overlay = Result.ImGuiPresentationOverlay)
-        return m_State->Overlay.Encode(Frame, *Overlay, Drawable, GetCurrentFrameIndex());
+        return m_Overlay.Encode(Frame, *Overlay, Drawable, GetCurrentFrameIndex());
     return {};
 }
 
 auto MetalRenderDevice::EndFrame() -> std::expected<RHIFrameCompletion, ErrorMessage> {
-    if (!m_State || !m_State->Active)
+    if (!m_Context.Device || !m_Active)
         return std::unexpected(ErrorMessage("Metal EndFrame requires an active frame"));
     auto  Pool  = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
-    auto& State = *m_State;
-    auto& Frame = *State.Active;
+    auto& State = *this;
+    auto& Frame = *State.m_Active;
     Frame.Residency->commit();
     Frame.Command->endCommandBuffer();
     auto Options = NS::TransferPtr(MTL4::CommitOptions::alloc()->init());
     Options->addFeedbackHandler(MTL4::CommitFeedbackHandlerFunction(
         [Feedback = Frame.Feedback](MTL4::CommitFeedback* Result) -> void { Feedback->set_value(!Result->error()); }));
-    State.Swapchain.Wait(*State.Context.Queue.get());
+    State.m_Swapchain.Wait(*State.m_Context.Queue.get());
     auto* Recorded = Frame.Command.get();
-    State.Context.Queue->commit(&Recorded, 1, Options.get());
-    State.Swapchain.Present(*State.Context.Queue.get());
-    State.Active = nullptr;
-    std::scoped_lock Lock(State.Mutex);
-    State.Published[GetCurrentFrameIndex()] = Frame.Completion;
-    return RHIFrameCompletion{.Value = ++State.Submitted};
+    State.m_Context.Queue->commit(&Recorded, 1, Options.get());
+    State.m_Swapchain.Present(*State.m_Context.Queue.get());
+    State.m_Active = nullptr;
+    std::scoped_lock Lock(State.m_Mutex);
+    State.m_Published[GetCurrentFrameIndex()] = Frame.Completion;
+    return RHIFrameCompletion{.Value = ++State.m_Submitted};
 }
 
 auto MetalRenderDevice::WaitFinish(const RHIFrameCompletion& Completion) -> std::expected<void, ErrorMessage> {
     if (Completion.Value == 0)
         return {};
-    if (!m_State)
+    if (!m_Context.Device)
         return std::unexpected(ErrorMessage("Metal device is inactive"));
-    auto&                    State = *m_State;
+    auto&                    State = *this;
     std::shared_future<bool> Done;
     {
-        std::scoped_lock Lock(State.Mutex);
-        if (Completion.Value > State.Submitted)
+        std::scoped_lock Lock(State.m_Mutex);
+        if (Completion.Value > State.m_Submitted)
             return std::unexpected(ErrorMessage("Unknown Metal frame completion"));
         // BeginFrame waits before reusing a slot, so retired tokens are already complete.
-        if (State.Submitted - Completion.Value >= State.Slots.size())
+        if (State.m_Submitted - Completion.Value >= State.m_Slots.size())
             return {};
-        Done = State.Published[(Completion.Value - 1) % State.Slots.size()];
+        Done = State.m_Published[(Completion.Value - 1) % State.m_Slots.size()];
     }
     if (!Done.get())
         return std::unexpected(ErrorMessage(Format("Metal frame {} failed", Completion.Value)));
@@ -321,38 +299,43 @@ auto MetalRenderDevice::WaitFinish(const RHIFrameCompletion& Completion) -> std:
 }
 
 auto MetalRenderDevice::WaitIdle() -> std::expected<void, ErrorMessage> {
-    if (!m_State)
+    if (!m_Context.Device)
         return std::unexpected(ErrorMessage("Metal device is inactive"));
 
     // Cover native queue submissions as well as frames published through EndFrame.
     auto Pool  = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
-    auto Event = NS::TransferPtr(m_State->Context.Device->newSharedEvent());
+    auto Event = NS::TransferPtr(m_Context.Device->newSharedEvent());
     if (!Event)
         return std::unexpected(ErrorMessage("Metal idle event unavailable"));
-    m_State->Context.Queue->signalEvent(Event.get(), 1);
+    m_Context.Queue->signalEvent(Event.get(), 1);
     if (!Event->waitUntilSignaledValue(1, 60000))
         return std::unexpected(ErrorMessage("Metal queue idle timeout"));
-    std::scoped_lock Lock(m_State->Mutex);
-    for (const auto& Done : m_State->Published)
+    std::scoped_lock Lock(m_Mutex);
+    for (const auto& Done : m_Published)
         if (Done.valid() && !Done.get())
             return std::unexpected(ErrorMessage("Metal frame failed before idle"));
     return {};
 }
 
 auto MetalRenderDevice::Shutdown() -> std::expected<void, ErrorMessage> {
-    if (!m_State)
+    if (!m_Context.Device)
         return {};
 
     // Resolve any recorded readbacks before discarding an unfinished frame.
-    if (auto* Frame = m_State->Active) {
+    if (auto* Frame = m_Active) {
         Frame->Command->endCommandBuffer();
         Frame->Feedback->set_value(false);
-        m_State->Active = nullptr;
+        m_Active = nullptr;
     }
     auto Result = WaitIdle();
-    m_State->Overlay.Shutdown();
-    m_State->Swapchain.Shutdown();
-    m_State.reset();
+    m_Overlay.Shutdown();
+    m_Swapchain.Shutdown();
+    m_Context = {};
+    m_Slots.clear();
+    m_Published.clear();
+    m_Uploads.clear();
+    m_Active    = nullptr;
+    m_Submitted = 0;
     DrainRHIDeferredDeletions();
     return Result;
 }

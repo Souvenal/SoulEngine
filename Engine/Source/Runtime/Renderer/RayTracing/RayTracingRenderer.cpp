@@ -78,10 +78,10 @@ auto RayTracingRenderer::OnDetach() -> void {
     if (!BackBuffer)
         return std::unexpected(ErrorMessage("Ray tracing requires a backbuffer"));
 
-    auto TextureIndices = ResolveBindlessTextureIndices(Scene.Textures);
-    if (!TextureIndices)
-        return std::unexpected(TextureIndices.error().Append("Ray-tracing bindless texture resolution failed"));
-    const auto DrawData = SceneGpuData::Create(Instances, Scene.Lights, *TextureIndices);
+    auto TextureHandles = ResolveBindlessTextureHandles(Scene.Textures);
+    if (!TextureHandles)
+        return std::unexpected(TextureHandles.error().Append("Ray-tracing bindless texture resolution failed"));
+    const auto DrawData = SceneGpuData::Create(Instances, Scene.Lights, *TextureHandles);
 
     // Per-frame TLAS: the desc slot order is the canonical instance order (InstanceIndex() mapping); the
     // device builds at frame start, ahead of every pass

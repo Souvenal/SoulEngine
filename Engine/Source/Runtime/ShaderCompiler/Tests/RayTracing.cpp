@@ -57,7 +57,8 @@ TEST_F(RayTracingCompilerTest, CompilesLinkedRayTracingProgram) {
     auto Result = ShaderCompiler::Get().CompileRayTracing(MakeCompileDesc(m_ShaderPath));
     ASSERT_TRUE(Result.has_value()) << Result.error().ToString();
 
-    EXPECT_FALSE(Result->Code.empty());
+    ASSERT_EQ(Result->Code.Target, ShaderTarget::SPIRV);
+    EXPECT_FALSE(Result->Code.Data.empty());
     EXPECT_EQ(Result->RayGenerationEntryPointName, "rayGenMain");
     ASSERT_EQ(Result->MissEntryPointNames.size(), 1);
     EXPECT_EQ(Result->MissEntryPointNames[0], "missMain");
@@ -109,7 +110,8 @@ TEST_F(RayTracingCompilerTest, ReflectsParameterBlockTopLevelAccelerationStructu
 TEST_F(RayTracingCompilerTest, CompilesPhysicalStorageBdaAndReflectsFixedMetadataBinding) {
     auto Result = ShaderCompiler::Get().CompileRayTracing(MakeCompileDesc(m_BdaShaderPath));
     ASSERT_TRUE(Result.has_value()) << Result.error().ToString();
-    EXPECT_FALSE(Result->Code.empty());
+    ASSERT_EQ(Result->Code.Target, ShaderTarget::SPIRV);
+    EXPECT_FALSE(Result->Code.Data.empty());
 
     const auto MetadataBinding = Result->Reflection.FindBinding("g_bdaMetadata.metadata");
     ASSERT_TRUE(MetadataBinding.has_value());

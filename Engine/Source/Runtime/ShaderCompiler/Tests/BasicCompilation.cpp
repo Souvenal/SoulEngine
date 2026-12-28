@@ -41,9 +41,36 @@ TEST_F(ShaderCompilerTest, CompileGraphicsProgramFromPath) {
     });
     ASSERT_TRUE(Result.has_value()) << Result.error().ToString();
 
-    EXPECT_FALSE(Result->Code.empty());
-    EXPECT_TRUE(IsValidSPIRV(Result->Code));
+    ASSERT_EQ(Result->Code.Target, ShaderTarget::SPIRV);
+    ASSERT_EQ(Result->Code.Data.size() % sizeof(Uint32), 0U);
+    std::vector<Uint32> Words(Result->Code.Data.size() / sizeof(Uint32));
+    std::memcpy(Words.data(), Result->Code.Data.data(), Result->Code.Data.size());
+    EXPECT_TRUE(IsValidSPIRV(Words));
     EXPECT_EQ(Result->VertexEntryPointName, "VertexMain");
     EXPECT_EQ(Result->FragmentEntryPointName, "FragmentMain");
     EXPECT_FALSE(Result->Reflection.BindingSets.empty());
+}
+
+TEST_F(ShaderCompilerTest, CompilesMetalLibrary) {
+    auto Result = ShaderCompiler::Get().CompileGraphics(GraphicsCompileDesc{
+        .Vertex   = {.SourcePath = m_TestShaderPath, .EntryPoint = "VertexMain"},
+        .Fragment = {.SourcePath = m_TestShaderPath, .EntryPoint = "FragmentMain"},
+        .Target   = ShaderTarget::MetalLib,
+    });
+    ASSERT_TRUE(Result) << Result.error().ToString();
+    ASSERT_EQ(Result->Code.Target, ShaderTarget::MetalLib);
+    ASSERT_GT(Result->Code.Data.size(), 4U);
+    EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(Result->Code.Data.data()), 4), "MTLB");
+}
+
+TEST_F(ShaderCompilerTest, CompilesMetalComputeLibrary) {
+    auto Result = ShaderCompiler::Get().CompileCompute(ComputeCompileDesc{
+        .Compute = {.SourcePath = m_TestShaderPath.parent_path() / "MetalTextureHandle.slang",
+                    .EntryPoint = "computeMain"},
+        .Target  = ShaderTarget::MetalLib,
+    });
+    ASSERT_TRUE(Result) << Result.error().ToString();
+    ASSERT_EQ(Result->Code.Target, ShaderTarget::MetalLib);
+    ASSERT_GT(Result->Code.Data.size(), 4U);
+    EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(Result->Code.Data.data()), 4), "MTLB");
 }

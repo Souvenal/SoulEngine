@@ -1,8 +1,19 @@
+module;
+
+#include <Metal/Metal.hpp>
+
 export module RHIMetal.RenderDevice;
 
 import Core;
 import RHI;
 import WindowSystem;
+import RHIMetal.Context;
+import RHIMetal.FrameContext;
+import RHIMetal.Swapchain;
+import RHIMetal.ImGuiRenderer;
+import RHIMetal.Binding;
+import RHIMetal.Pipeline;
+import RHIMetal.Command;
 import std;
 
 extern "C++" {
@@ -47,9 +58,9 @@ export class MetalRenderDevice final : public RHIRenderDevice {
     /// @brief Append sampled images on the submitting frame's RHI queue.
     [[nodiscard]] auto RegisterBindlessTextures(std::span<const RHIRef<RHITexture>> Textures)
         -> std::expected<void, ErrorMessage> override;
-    /// @brief Look up an index published by the RHI thread.
-    [[nodiscard]] auto FindBindlessTextureIndex(const RHIRef<RHITexture>& Texture) const
-        -> std::optional<Uint32> override;
+    /// @brief Look up a handle published by the RHI thread.
+    [[nodiscard]] auto FindBindlessTextureHandle(const RHIRef<RHITexture>& Texture) const
+        -> std::optional<RHIBindlessTextureHandle> override;
     /// @brief Create Metal raster state for the linked graphics program.
     [[nodiscard]] auto CreateGraphicsPipeline(StringView Name, const RHIGraphicsPipelineDesc& Desc)
         -> std::expected<RHIRef<RHIGraphicsPipeline>, ErrorMessage> override;
@@ -76,8 +87,17 @@ export class MetalRenderDevice final : public RHIRenderDevice {
     [[nodiscard]] auto Shutdown() -> std::expected<void, ErrorMessage> override;
 
   private:
-    struct NativeState;
-    UPtr<NativeState> m_State;
+    MetalContext                                                                       m_Context;
+    MetalSwapchain                                                                     m_Swapchain;
+    MetalImGuiRenderer                                                                 m_Overlay;
+    MetalFrameContext*                                                                 m_Active = nullptr;
+    std::vector<std::function<void(MetalFrameContext&, MTL4::ComputeCommandEncoder&)>> m_Uploads;
+    MetalBlitPipelines                                                                 m_BlitPipelines;
+    MetalTextureHeap                                                                   m_Heap;
+    std::mutex                                                                         m_Mutex;
+    std::vector<MetalFrameContext>                                                     m_Slots;
+    std::vector<std::shared_future<bool>>                                              m_Published;
+    Uint64                                                                             m_Submitted = 0;
 };
 
 } // namespace SoulEngine

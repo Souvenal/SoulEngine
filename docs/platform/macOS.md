@@ -6,6 +6,14 @@ Vulkan is the default backend. To use native Metal, configure the engine before 
 
 The native backend requires macOS 26 or later and a GPU that reports [Metal 4 support](https://developer.apple.com/metal/). Initialization checks both conditions and reports an error on unsupported devices. The configuration key remains `Metal`.
 
+Install Xcode's Metal Toolchain before building or running the Metal RHI. Slang emits Metal Library binaries through Apple's `metal` compiler. Install the component in Xcode Settings under Platforms, or use:
+
+```sh
+xcodebuild -downloadComponent MetalToolchain
+```
+
+Verify that both tools are available with `xcrun --find metal` and `xcrun --find metallib`.
+
 Edit the existing sections in `Engine/Configs/SoulEngine.toml`. If the file is missing, copy `SoulEngine.example.toml` from the same directory first.
 
 ```toml
@@ -31,7 +39,7 @@ MTL_DEBUG_LAYER=1 xmake run SoulEngine
 
 With the Sponza assets installed, check that the courtyard, textured geometry and editor overlay appear. Resize the window and select a mesh. Restart with `VertexInputDirect = true` to compare direct indexed draws against the default vertex pulling path.
 
-On macOS, xmake resolves [metal-cpp](https://developer.apple.com/metal/cpp/) from xrepo and builds the [ImGui Metal 4 backend](https://github.com/ocornut/imgui/blob/master/backends/imgui_impl_metal4.mm). [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) translates the engine's Slang-generated SPIR-V to Metal Shading Language at pipeline creation. SPIRV-Cross targets MSL 3.0. Shader language selection is independent of the [Metal 4 command model](https://developer.apple.com/documentation/metal/understanding-the-metal-4-core-api).
+On macOS, xmake resolves [metal-cpp](https://developer.apple.com/metal/cpp/) from xrepo and builds the [ImGui Metal 4 backend](https://github.com/ocornut/imgui/blob/master/backends/imgui_impl_metal4.mm). Slang can emit Metal Library binaries through the Apple Metal Toolchain. Metal resource binding and reflection remain an engine-side contract, separate from the [Metal 4 command model](https://developer.apple.com/documentation/metal/understanding-the-metal-4-core-api).
 
 Each of the one to three frame slots owns a command allocator, reusable command buffer, residency set and argument tables for vertex, fragment and compute stages. Commit feedback gates allocator reuse and CPU readback. Queue barriers conservatively order each encoder against previous graphics, dispatch and copy work. This trades some GPU overlap for predictable ordering across passes and frames.
 
