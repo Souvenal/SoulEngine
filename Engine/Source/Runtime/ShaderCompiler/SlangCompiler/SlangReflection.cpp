@@ -57,18 +57,20 @@ struct ReflectionSinks {
     return static_cast<Uint32>(Value);
 }
 
-[[nodiscard]] auto CollectBufferMembers(slang::TypeLayoutReflection*     TypeLayout,
+/// @brief Collect struct fields and the dimensions and element fields of array members.
+[[nodiscard]] auto CollectBufferMembers(slang::ShaderReflection*         ProgramLayout,
+                                        slang::TypeLayoutReflection*     TypeLayout,
                                         slang::ParameterCategory         Category,
                                         const String&                    ParentPath,
                                         size_t                           ParentOffset,
                                         std::vector<ShaderBufferMember>& Members) -> std::expected<void, ErrorMessage> {
-    TypeLayout = StripArrayTypeLayout(TypeLayout);
     if (!TypeLayout || TypeLayout->getKind() != slang::TypeReflection::Kind::Struct)
         return {};
 
     for (unsigned Index = 0; Index < TypeLayout->getFieldCount(); ++Index) {
-        auto* Field = TypeLayout->getFieldByIndex(Index);
-        if (!Field || !Field->getTypeLayout())
+        auto* Field       = TypeLayout->getFieldByIndex(Index);
+        auto* FieldLayout = Field ? Field->getTypeLayout() : nullptr;
+        if (!FieldLayout)
             continue;
         const String Path   = AppendPath(ParentPath, Field->getName());
         const auto   Offset = Field->getOffset(Category);
@@ -76,27 +78,58 @@ struct ReflectionSinks {
             ParentOffset > std::numeric_limits<Uint32>::max() ||
             Offset > std::numeric_limits<Uint32>::max() - ParentOffset)
             return std::unexpected(ErrorMessage(Format("Buffer member '{}' has unsupported offset", Path)));
-        auto Size = ToUint32LayoutValue(Field->getTypeLayout()->getSize(Category), Path, "size");
+        auto Size = ToUint32LayoutValue(FieldLayout->getSize(Category), Path, "size");
         if (!Size)
             return std::unexpected(std::move(Size.error()));
         const auto FieldOffset = static_cast<Uint32>(ParentOffset + Offset);
-        auto       Stride      = ToUint32LayoutValue(Field->getTypeLayout()->getStride(Category), Path, "stride");
+        auto       Stride      = ToUint32LayoutValue(FieldLayout->getStride(Category), Path, "stride");
         if (!Stride)
             return std::unexpected(std::move(Stride.error()));
         Members.push_back({.ParameterPath = Path,
-                           .ValueType     = ToShaderValueType(Field->getTypeLayout()),
+                           .ValueType     = ToShaderValueType(FieldLayout),
                            .Offset        = FieldOffset,
                            .Size          = *Size,
                            .Stride        = *Stride});
-        if (Field->getTypeLayout()->getKind() == slang::TypeReflection::Kind::Struct) {
-            if (auto R = CollectBufferMembers(Field->getTypeLayout(), Category, Path, FieldOffset, Members); !R)
+        if (FieldLayout->getKind() == slang::TypeReflection::Kind::Struct) {
+            if (auto R = CollectBufferMembers(ProgramLayout, FieldLayout, Category, Path, FieldOffset, Members); !R)
+                return R;
+        }
+        if (FieldLayout->isArray()) {
+            auto&  Member      = Members.back();
+            String ElementPath = Path;
+
+            // Walk each dimension once, then start the struct element's offsets at zero.
+            do {
+                auto Count = ToUint32LayoutValue(FieldLayout->getElementCount(ProgramLayout), Path, "element count");
+                if (!Count)
+                    return std::unexpected(std::move(Count.error()));
+                auto ElementStride =
+                    ToUint32LayoutValue(FieldLayout->getElementStride(static_cast<SlangParameterCategory>(Category)),
+                                        Path,
+                                        "element stride");
+                if (!ElementStride)
+                    return std::unexpected(std::move(ElementStride.error()));
+
+                Member.ArrayDimensions.emplace_back(*Count, *ElementStride);
+                ElementPath += "[]";
+                FieldLayout  = FieldLayout->getElementTypeLayout();
+                if (!FieldLayout)
+                    return std::unexpected(
+                        ErrorMessage(Format("Buffer member '{}' is missing its element layout", Path)));
+            } while (FieldLayout->isArray());
+
+            if (auto R = CollectBufferMembers(
+                    ProgramLayout, FieldLayout, Category, ElementPath, 0, Member.ArrayElementMembers);
+                !R)
                 return R;
         }
     }
     return {};
 }
 
-[[nodiscard]] auto ExtractBufferLayout(slang::TypeLayoutReflection* TypeLayout,
+/// @brief Extract the value layout of a constant buffer or a structured buffer element.
+[[nodiscard]] auto ExtractBufferLayout(slang::ShaderReflection*     ProgramLayout,
+                                       slang::TypeLayoutReflection* TypeLayout,
                                        slang::ParameterCategory     Category,
                                        const String& ParameterPath) -> std::expected<ShaderBufferLayout, ErrorMessage> {
     if (!TypeLayout)
@@ -114,7 +147,9 @@ struct ReflectionSinks {
             return std::unexpected(std::move(Stride.error()));
         ShaderBufferLayout Layout{.Size = *Size, .Stride = *Stride};
         if (ElementLayout->getKind() == slang::TypeReflection::Kind::Struct) {
-            if (auto R = CollectBufferMembers(ElementLayout, ElementCategory, ParameterPath, 0, Layout.Members); !R)
+            if (auto R = CollectBufferMembers(
+                    ProgramLayout, ElementLayout, ElementCategory, ParameterPath, 0, Layout.Members);
+                !R)
                 return std::unexpected(R.error());
         }
         return Layout;
@@ -132,7 +167,7 @@ struct ReflectionSinks {
         return std::unexpected(std::move(Stride.error()));
     ShaderBufferLayout Layout{.Size = *Size, .Stride = *Stride};
     if (ContentLayout->getKind() == slang::TypeReflection::Kind::Struct) {
-        if (auto R = CollectBufferMembers(ContentLayout, Category, ParameterPath, 0, Layout.Members); !R)
+        if (auto R = CollectBufferMembers(ProgramLayout, ContentLayout, Category, ParameterPath, 0, Layout.Members); !R)
             return std::unexpected(R.error());
     }
     return Layout;
@@ -381,7 +416,7 @@ constexpr auto UnknownBindingIndex = static_cast<unsigned>(SLANG_UNKNOWN_SIZE);
             const auto Category = Shape->Type == ShaderResourceType::ConstantBuffer
                                       ? slang::ParameterCategory::Uniform
                                       : slang::ParameterCategory::ShaderResource;
-            auto       Layout   = ExtractBufferLayout(LeafLayout, Category, Path);
+            auto       Layout   = ExtractBufferLayout(Sinks.ProgramLayout, LeafLayout, Category, Path);
             if (!Layout)
                 return std::unexpected(Layout.error());
             BufferLayout = std::move(*Layout);

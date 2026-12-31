@@ -110,11 +110,15 @@ export struct ShaderValueType {
 
 /// @brief Reflected field layout inside a constant or storage buffer.
 export struct ShaderBufferMember {
-    String          ParameterPath = {};
-    ShaderValueType ValueType     = {};
-    Uint32          Offset        = 0;
-    Uint32          Size          = 0;
-    Uint32          Stride        = 0;
+    String                                 ParameterPath = {};
+    ShaderValueType                        ValueType     = {};
+    Uint32                                 Offset        = 0;
+    Uint32                                 Size = 0; ///< Byte size of the whole field, including any array dimensions.
+    Uint32                                 Stride              = 0; ///< Byte stride of the whole field type.
+    /// Array dimensions from outermost to innermost, each as (element count, element stride in bytes).
+    std::vector<std::pair<Uint32, Uint32>> ArrayDimensions     = {};
+    /// Innermost struct fields with element-relative offsets and [] per array dimension in their paths.
+    std::vector<ShaderBufferMember>        ArrayElementMembers = {};
 };
 
 /// @brief Reflected byte layout of a shader buffer value.
