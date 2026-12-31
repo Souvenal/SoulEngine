@@ -1,6 +1,55 @@
-# macOS Vulkan Driver Setup
+# macOS graphics setup
 
-Soul Engine uses Vulkan for graphics rendering on macOS. There are currently two available Vulkan ICDs (Installable Client Drivers) on the platform: **MoltenVK** and **KosmicKrisp**. Both map the Vulkan API down to Apple Metal, but they differ significantly in architecture, spec conformance, and future direction.
+Vulkan is the default backend. To use native Metal, configure the engine before launching it. The Vulkan driver instructions below apply only to Vulkan.
+
+## Native Metal 4
+
+The native backend requires macOS 26 or later and a GPU that reports [Metal 4 support](https://developer.apple.com/metal/). Initialization checks both conditions and reports an error on unsupported devices. The configuration key remains `Metal`.
+
+Install Xcode's Metal Toolchain before building or running the Metal RHI. Slang emits Metal Library binaries through Apple's `metal` compiler. Install the component in Xcode Settings under Platforms, or use:
+
+```sh
+xcodebuild -downloadComponent MetalToolchain
+```
+
+Verify that both tools are available with `xcrun --find metal` and `xcrun --find metallib`.
+
+Edit the existing sections in `Engine/Configs/SoulEngine.toml`. If the file is missing, copy `SoulEngine.example.toml` from the same directory first.
+
+```toml
+[Render]
+RHI = "Metal"
+DefaultRenderer = "Raster"
+FramesInFlight = 2
+
+[Render.Raster]
+VertexInputDirect = false
+
+[Application]
+Name = "Sponza"
+```
+
+Run these commands from the repository root after the [initial build setup](../../README.md#build--run). The GPU tests create a window and require a graphical session.
+
+```sh
+xmake build -y SoulEngine
+MTL_DEBUG_LAYER=1 xmake test --group=RHIMetal
+MTL_DEBUG_LAYER=1 xmake run SoulEngine
+```
+
+With the Sponza assets installed, check that the courtyard, textured geometry and editor overlay appear. Resize the window and select a mesh. Restart with `VertexInputDirect = true` to compare direct indexed draws against the default vertex pulling path.
+
+On macOS, xmake resolves [metal-cpp](https://developer.apple.com/metal/cpp/) from xrepo and builds the [ImGui Metal 4 backend](https://github.com/ocornut/imgui/blob/master/backends/imgui_impl_metal4.mm). Slang can emit Metal Library binaries through the Apple Metal Toolchain. Metal resource binding and reflection remain an engine-side contract, separate from the [Metal 4 command model](https://developer.apple.com/documentation/metal/understanding-the-metal-4-core-api).
+
+Each of the one to three frame slots owns a command allocator, reusable command buffer, residency set and argument tables for vertex, fragment and compute stages. Commit feedback gates allocator reuse and CPU readback. Queue barriers conservatively order each encoder against previous graphics, dispatch and copy work. This trades some GPU overlap for predictable ordering across passes and frames.
+
+The souvenal-repo ImGui package builds the official Metal 4 renderer with the core from the same revision. RHIMetal passes the current frame slot and scene command buffer to the renderer.
+
+The experimental path has been tested on Apple M4. It supports raster and compute passes. The current ray-generation, miss and closest-hit shaders require a separate Metal implementation. Selecting `RayTracing` fails during renderer attachment. Pipeline specialization uses Metal function constants. Double-precision overrides are unsupported.
+
+## Vulkan drivers
+
+There are currently two available Vulkan ICDs (Installable Client Drivers) on the platform: **MoltenVK** and **KosmicKrisp**. Both map the Vulkan API down to Apple Metal, but they differ significantly in architecture, spec conformance, and future direction.
 
 ---
 

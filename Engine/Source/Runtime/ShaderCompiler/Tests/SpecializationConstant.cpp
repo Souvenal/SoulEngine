@@ -107,6 +107,10 @@ TEST_F(SpecializationConstantTest, LowersToSpirvSpecConstants) {
     });
     ASSERT_TRUE(Result.has_value()) << Result.error().ToString();
 
-    EXPECT_TRUE(ContainsSpecConstantInstruction(Result->Code));
-    EXPECT_TRUE(ContainsSpecIdDecoration(Result->Code));
+    ASSERT_EQ(Result->Code.Target, ShaderTarget::SPIRV);
+    ASSERT_EQ(Result->Code.Data.size() % sizeof(Uint32), 0U);
+    const auto Code =
+        std::span(reinterpret_cast<const Uint32*>(Result->Code.Data.data()), Result->Code.Data.size() / sizeof(Uint32));
+    EXPECT_TRUE(ContainsSpecConstantInstruction(Code));
+    EXPECT_TRUE(ContainsSpecIdDecoration(Code));
 }

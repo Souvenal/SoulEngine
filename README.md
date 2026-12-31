@@ -15,7 +15,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how to propose a change, submit it fo
 
 - **Learning-driven** — every system is an opportunity to understand how and why it works, not just to ship a feature
 - **Modular** — each engine subsystem is a separate xmake module with well-defined public/private boundaries via C++ modules
-- **Cross-platform** — the RHI abstraction layer is designed for multiple backends; currently only Vulkan is implemented
+- **Cross-platform** — the RHI supports Vulkan and an experimental native Metal backend on macOS
 - **Modern stack** — C++23 modules, xmake, Slang shaders
 
 ## Technology Stack
@@ -24,7 +24,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how to propose a change, submit it fo
 |-----------|--------|------|
 | Language | C++23 | C++ modules enabled |
 | Build system | xmake | Cross-platform build with built-in dependency management |
-| Graphics API | Vulkan | Primary and only RHI backend for now |
+| Graphics API | Vulkan, Metal | Vulkan by default, [native Metal for macOS raster rendering](docs/platform/macOS.md#native-metal) |
 | Shader language | Slang | Cross-platform shader compilation |
 | Model import | Assimp | Runtime import for mesh assets such as OBJ |
 | Dependency management | xmake packages | Global cache shared across worktrees; no submodule overhead in agent + worktree workflows |
@@ -53,7 +53,7 @@ Each runtime module has its own `xmake.lua` for module-specific build configurat
 - A C++23 modules-capable compiler
   - **Windows:** LLVM Clang is **required** — MSVC currently cannot compile the project (see [Known Issues](#known-issues)). The root `xmake.lua` already pins the `clang` toolchain, so a plain `xmake f` picks it up automatically.
   - **macOS/Linux:** Clang is the configured toolchain.
-- **Vulkan SDK** — needed at **runtime**, not at build time. The build resolves Vulkan headers through the `vulkan-headers` xmake package, and the engine discovers the Vulkan loader dynamically at runtime via volk, so CI builds the project with no Vulkan SDK installed. Download and install the [LunarG Vulkan SDK](https://vulkan.lunarg.com/sdk/home), and before running, source the environment setup script:
+- **Vulkan SDK** — needed at runtime for the Vulkan backend. For native Metal, follow the [macOS setup guide](docs/platform/macOS.md#native-metal) and skip this step. The build resolves Vulkan headers through the `vulkan-headers` xmake package, and the engine discovers the Vulkan loader dynamically at runtime via volk, so CI builds the project with no Vulkan SDK installed. Download and install the [LunarG Vulkan SDK](https://vulkan.lunarg.com/sdk/home), and before running, source the environment setup script:
 
   ```bash
   source /path/to/VulkanSDK/x.x.x.x/setup-env.sh
@@ -88,7 +88,7 @@ xmake              # build
 xmake run          # run SoulEngine
 ```
 
-See [`docs/platform/`](docs/platform/) for platform-specific setup notes (e.g. macOS Vulkan driver configuration).
+See [`docs/platform/`](docs/platform/) for platform-specific setup notes (e.g. macOS backend selection).
 
 ## Motivation
 
@@ -100,7 +100,7 @@ I learn best by reading real code and writing real systems — not by studying a
 - Implement rendering algorithms (from basic to cutting-edge) with full control
 - Learn how large C++ projects are organized, modularized, and maintained
 - Explore C++23 modules in a real-world, non-trivial codebase
-- Build a cross-platform graphics foundation (even if only Vulkan is active today)
+- Build a cross-platform graphics foundation
 
 ## Status
 

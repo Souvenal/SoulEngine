@@ -92,15 +92,15 @@ TEST(MaterialRecord, PreservesFlatTextureTypeOrder) {
 }
 
 TEST(MaterialRecord, UploadsAlphaMaskParameters) {
-    std::unordered_map<Uint64, Uint32> TextureIndices;
-    const MaterialRecord               Material{
+    std::unordered_map<Uint64, RHIBindlessTextureHandle> TextureHandles;
+    const MaterialRecord                                 Material{
         .Opacity         = 0.8f,
         .AlphaMode       = MaterialAlphaMode::Mask,
         .AlphaCutoff     = 0.37f,
         .BaseColorFactor = hlslpp::float4{1.0f, 1.0f, 1.0f, 0.6f},
     };
 
-    const auto GpuData = Material.BuildGpuData(TextureIndices);
+    const auto GpuData = Material.BuildGpuData(TextureHandles);
 
     EXPECT_EQ(GpuData.AlphaMode, static_cast<Uint32>(MaterialAlphaMode::Mask));
     EXPECT_FLOAT_EQ(GpuData.AlphaCutoff, 0.37f);
@@ -173,10 +173,10 @@ TEST_F(MaterialGpuDataTest, GltfMetallicRoughnessTakesPrecedence) {
     ASSERT_TRUE(MetallicTexture);
     ASSERT_TRUE(RoughnessTexture);
 
-    const std::unordered_map<Uint64, Uint32> TextureIndices{
-        {GltfTexture->GetId(), 1U},
-        {MetallicTexture->GetId(), 2U},
-        {RoughnessTexture->GetId(), 3U},
+    const std::unordered_map<Uint64, RHIBindlessTextureHandle> TextureHandles{
+        {GltfTexture->GetId(), RHIBindlessTextureHandle{.Data = {std::byte{1}, {}, {}, {}, {}, {}, {}, std::byte{91}}}},
+        {MetallicTexture->GetId(), RHIBindlessTextureHandle{.Data = {std::byte{2}, std::byte{91}}}},
+        {RoughnessTexture->GetId(), RHIBindlessTextureHandle{.Data = {std::byte{3}, std::byte{91}}}},
     };
 
     const MaterialRecord Material{
@@ -197,21 +197,23 @@ TEST_F(MaterialGpuDataTest, GltfMetallicRoughnessTakesPrecedence) {
             },
     };
 
-    const auto GpuData    = Material.BuildGpuData(TextureIndices);
-    const auto GltfHandle = std::array<Uint32, 2>{1U, 0U};
-    const auto NullHandle = std::array<Uint32, 2>{};
+    const auto GpuData    = Material.BuildGpuData(TextureHandles);
+    const auto GltfHandle = RHIBindlessTextureHandle{.Data = {std::byte{1}, {}, {}, {}, {}, {}, {}, std::byte{91}}};
+    const auto NullHandle = RHIBindlessTextureHandle{};
     EXPECT_EQ(GpuData.MetallicRoughnessTexture, GltfHandle);
+    EXPECT_EQ(GpuData.TextureMask, 1U << 2);
     EXPECT_EQ(GpuData.MetallicTexture, NullHandle);
     EXPECT_EQ(GpuData.RoughnessTexture, NullHandle);
 }
 
-TEST_F(MaterialGpuDataTest, SharedMetalnessAndRoughnessUseCombinedHandle) {
+TEST_F(MaterialGpuDataTest, SharedMetalnessAndRoughnessAcceptZeroHandle) {
     auto SharedTexture = CreateTexture("Test/MetallicRoughness");
     ASSERT_TRUE(SharedTexture);
 
-    const std::unordered_map<Uint64, Uint32> TextureIndices{{SharedTexture->GetId(), 1U}};
-    const auto                               SharedTextureData = CreateTextureData(SharedTexture);
-    const MaterialRecord                     Material{
+    const std::unordered_map<Uint64, RHIBindlessTextureHandle> TextureHandles{
+        {SharedTexture->GetId(), RHIBindlessTextureHandle{}}};
+    const auto           SharedTextureData = CreateTextureData(SharedTexture);
+    const MaterialRecord Material{
         .Textures =
             {
                 TextureRecord{
@@ -225,10 +227,10 @@ TEST_F(MaterialGpuDataTest, SharedMetalnessAndRoughnessUseCombinedHandle) {
             },
     };
 
-    const auto GpuData        = Material.BuildGpuData(TextureIndices);
-    const auto CombinedHandle = std::array<Uint32, 2>{1U, 0U};
-    const auto NullHandle     = std::array<Uint32, 2>{};
-    EXPECT_EQ(GpuData.MetallicRoughnessTexture, CombinedHandle);
+    const auto GpuData    = Material.BuildGpuData(TextureHandles);
+    const auto NullHandle = RHIBindlessTextureHandle{};
+    EXPECT_EQ(GpuData.MetallicRoughnessTexture, NullHandle);
+    EXPECT_EQ(GpuData.TextureMask, 1U << 2);
     EXPECT_EQ(GpuData.MetallicTexture, NullHandle);
     EXPECT_EQ(GpuData.RoughnessTexture, NullHandle);
 }
@@ -239,9 +241,10 @@ TEST_F(MaterialGpuDataTest, SeparateMetalnessAndRoughnessUseSeparateHandles) {
     ASSERT_TRUE(MetallicTexture);
     ASSERT_TRUE(RoughnessTexture);
 
-    const std::unordered_map<Uint64, Uint32> TextureIndices{
-        {MetallicTexture->GetId(), 1U},
-        {RoughnessTexture->GetId(), 2U},
+    const std::unordered_map<Uint64, RHIBindlessTextureHandle> TextureHandles{
+        {MetallicTexture->GetId(),
+         RHIBindlessTextureHandle{.Data = {std::byte{1}, {}, {}, {}, {}, {}, {}, std::byte{91}}}},
+        {RoughnessTexture->GetId(), RHIBindlessTextureHandle{.Data = {std::byte{2}, std::byte{91}}}},
     };
     const MaterialRecord Material{
         .Textures =
@@ -257,10 +260,11 @@ TEST_F(MaterialGpuDataTest, SeparateMetalnessAndRoughnessUseSeparateHandles) {
             },
     };
 
-    const auto GpuData         = Material.BuildGpuData(TextureIndices);
-    const auto MetallicHandle  = std::array<Uint32, 2>{1U, 0U};
-    const auto RoughnessHandle = std::array<Uint32, 2>{1U + 1U, 0U};
-    const auto NullHandle      = std::array<Uint32, 2>{};
+    const auto GpuData        = Material.BuildGpuData(TextureHandles);
+    const auto MetallicHandle = RHIBindlessTextureHandle{.Data = {std::byte{1}, {}, {}, {}, {}, {}, {}, std::byte{91}}};
+    const auto RoughnessHandle = RHIBindlessTextureHandle{.Data = {std::byte{2}, std::byte{91}}};
+    const auto NullHandle      = RHIBindlessTextureHandle{};
+    EXPECT_EQ(GpuData.TextureMask, (1U << 3) | (1U << 4));
     EXPECT_EQ(GpuData.MetallicRoughnessTexture, NullHandle);
     EXPECT_EQ(GpuData.MetallicTexture, MetallicHandle);
     EXPECT_EQ(GpuData.RoughnessTexture, RoughnessHandle);

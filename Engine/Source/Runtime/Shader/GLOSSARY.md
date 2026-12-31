@@ -20,6 +20,12 @@ A populated descriptor set in reflection, identified by its set index. Its resou
 **Binding**:
 Reflected shader-visible resource binding (parameter path, binding index within its set, type, array count). The parameter path is the stable host-side lookup key within one pipeline layout.
 
+**Stage bindings**:
+Entry-point-local resources and push constants grouped by canonical shader stage. Linked global resource declarations stay in pipeline-level binding sets because Slang reflection does not expose their per-entry-point use.
+
+**Buffer layout**:
+Reflected buffer value size and stride, plus each member's parameter path, scalar/vector/matrix type, byte offset, size, and stride. Consumers can use it to validate CPU mirrors or build parameter packing.
+
 **Shader binding name**:
 Canonical host-side name of one reflected binding within one linked pipeline layout — currently the binding's parameter path. Never conflate it with an asset name, an asset cache key, or a backend descriptor object name.
 _Avoid_: asset name, descriptor name

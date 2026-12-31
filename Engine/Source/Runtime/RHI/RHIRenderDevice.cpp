@@ -56,7 +56,8 @@ auto RHIRenderDevice::RegisterBindlessTextures(std::span<const RHIRef<RHITexture
     return std::unexpected(NotImplemented("RegisterBindlessTextures"));
 }
 
-auto RHIRenderDevice::FindBindlessTextureIndex(const RHIRef<RHITexture>& Texture) const -> std::optional<Uint32> {
+auto RHIRenderDevice::FindBindlessTextureHandle(const RHIRef<RHITexture>& Texture) const
+    -> std::optional<RHIBindlessTextureHandle> {
     return std::nullopt;
 }
 

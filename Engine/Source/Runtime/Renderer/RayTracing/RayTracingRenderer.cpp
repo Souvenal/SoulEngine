@@ -36,6 +36,11 @@ RayTracingRenderer::~RayTracingRenderer() {
 }
 
 [[nodiscard]] auto RayTracingRenderer::OnAttach() -> std::expected<void, ErrorMessage> {
+    // Reject the switch before allocating resources so the current renderer stays active.
+    if (RHIRenderDevice::Get().GetBackendType() == RHIBackendType::Metal) {
+        return std::unexpected(ErrorMessage("Metal does not support the ray-tracing pipeline. Select Raster."));
+    }
+
     return RHIRenderDevice::Get()
         .CreateSampler("Renderer/RayTracing/Sampler/Linear", {.Profile = RHISamplerProfile::LinearRepeat})
         .transform([this](RHIRef<RHISampler>&& Sampler) { m_SamplerLinear = std::move(Sampler); })
@@ -73,10 +78,10 @@ auto RayTracingRenderer::OnDetach() -> void {
     if (!BackBuffer)
         return std::unexpected(ErrorMessage("Ray tracing requires a backbuffer"));
 
-    auto TextureIndices = ResolveBindlessTextureIndices(Scene.Textures);
-    if (!TextureIndices)
-        return std::unexpected(TextureIndices.error().Append("Ray-tracing bindless texture resolution failed"));
-    const auto DrawData = SceneGpuData::Create(Instances, Scene.Lights, *TextureIndices);
+    auto TextureHandles = ResolveBindlessTextureHandles(Scene.Textures);
+    if (!TextureHandles)
+        return std::unexpected(TextureHandles.error().Append("Ray-tracing bindless texture resolution failed"));
+    const auto DrawData = SceneGpuData::Create(Instances, Scene.Lights, *TextureHandles);
 
     // Per-frame TLAS: the desc slot order is the canonical instance order (InstanceIndex() mapping); the
     // device builds at frame start, ahead of every pass

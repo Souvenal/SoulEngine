@@ -4,6 +4,9 @@ includes("WindowSystem")
 includes("Shader")
 includes("RHI")
 includes("RHIVulkan")
+if is_plat("macosx") then
+    includes("RHIMetal")
+end
 includes("ShaderCompiler")
 includes("Material")
 includes("Scene")

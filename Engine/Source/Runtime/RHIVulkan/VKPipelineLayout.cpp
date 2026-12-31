@@ -82,6 +82,21 @@ CVar<Int32> CVarRhiVulkanMaxTextures{"RHI.Vulkan.MaxTextures", 4096, "Bindless d
     return Result;
 }
 
+[[nodiscard]] auto GetBindingStages(const ShaderReflection& Reflection,
+                                    Uint32                  SetIndex,
+                                    Uint32                  BindingIndex,
+                                    vk::ShaderStageFlags    Fallback) -> vk::ShaderStageFlags {
+    vk::ShaderStageFlags Stages = {};
+    for (const auto& StageBindings : Reflection.StageBindings) {
+        const auto Set = std::ranges::find(StageBindings.BindingSets, SetIndex, &ShaderBindingSet::SetIndex);
+        if (Set == StageBindings.BindingSets.end())
+            continue;
+        if (std::ranges::find(Set->Bindings, BindingIndex, &ShaderBinding::BindingIndex) != Set->Bindings.end())
+            Stages |= ToVkShaderStageFlags(StageBindings.Stage);
+    }
+    return Stages ? Stages : Fallback;
+}
+
 [[nodiscard]] auto GetMaxRuntimeSampledTextureCount() -> Uint32 {
     const auto& Properties = VulkanCapability::Get().GetProperties<vk::PhysicalDeviceVulkan12Properties>();
     return std::min(static_cast<Uint32>(CVarRhiVulkanMaxTextures.Get()),
@@ -320,7 +335,7 @@ auto VulkanPipelineLayout::Create(const ShaderReflection&      Reflection,
                 .binding            = Binding.BindingIndex,
                 .descriptorType     = Type,
                 .descriptorCount    = DescriptorCount,
-                .stageFlags         = Result.m_Stages,
+                .stageFlags         = GetBindingStages(Reflection, SetIndex, Binding.BindingIndex, Result.m_Stages),
                 .pImmutableSamplers = nullptr,
             });
         }

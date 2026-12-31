@@ -43,19 +43,34 @@ namespace SoulEngine {
                                  std::span<const slang::CompilerOptionEntry> CompilerOptions,
                                  std::span<const Path>                       IncludeDirs,
                                  std::span<const ShaderEntry* const>         Entries,
-                                 bool                                        bEnableRayTracing)
-    -> std::expected<Slang::ComPtr<slang::ISession>, ErrorMessage> {
+                                 bool                                        bEnableRayTracing,
+                                 ShaderTarget Target) -> std::expected<Slang::ComPtr<slang::ISession>, ErrorMessage> {
     auto Defines = CollectShaderDefines(Entries);
     if (!Defines)
         return std::unexpected(std::move(Defines.error()));
 
     // Session concept: https://docs.shader-slang.org/en/latest/compilation-api.html#about-sessions My
     // understanding: a session holds caches and states for modules.
-    slang::TargetDesc TargetDesc{.format  = SLANG_SPIRV,
-                                 // target SPIR-V 1.6 (Vulkan 1.3 feature set)
-                                 .profile = GlobalSession->findProfile("spirv_1_6")};
+    slang::TargetDesc                       TargetDesc{};
+    std::vector<slang::CompilerOptionEntry> TargetOptions;
+    switch (Target) {
+    case ShaderTarget::SPIRV:
+        TargetOptions.push_back({.name = slang::CompilerOptionName::EmitSpirvDirectly, .value = {.intValue0 = 1}});
+        TargetOptions.push_back(
+            {.name = slang::CompilerOptionName::VulkanUseEntryPointName, .value = {.intValue0 = 1}});
+        TargetDesc.format  = SLANG_SPIRV;
+        TargetDesc.profile = GlobalSession->findProfile("spirv_1_6");
+        break;
+    case ShaderTarget::DXIL:
+        TargetDesc.format = SLANG_DXIL;
+        break;
+    case ShaderTarget::MetalLib:
+        TargetDesc.format = SLANG_METAL_LIB;
+        break;
+    default:
+        return std::unexpected(ErrorMessage("Unsupported shader compilation target"));
+    }
 
-    std::array<slang::CompilerOptionEntry, 2> TargetOptions = {};
     if (bEnableRayTracing) {
         const auto RayTracingCapability = GlobalSession->findCapability("spvRayTracingKHR");
         if (RayTracingCapability == SLANG_CAPABILITY_UNKNOWN)
@@ -65,20 +80,18 @@ namespace SoulEngine {
             return std::unexpected(
                 ErrorMessage("Slang does not expose the SPV_EXT_physical_storage_buffer capability"));
 
-        TargetOptions[0] = slang::CompilerOptionEntry{
+        TargetOptions.push_back({
             .name  = slang::CompilerOptionName::Capability,
             .value = {.intValue0 = RayTracingCapability},
-        };
-        TargetOptions[1] = slang::CompilerOptionEntry{
+        });
+        TargetOptions.push_back({
             .name  = slang::CompilerOptionName::Capability,
             .value = {.intValue0 = PhysicalStorageCapability},
-        };
-        TargetDesc.compilerOptionEntries    = TargetOptions.data();
-        TargetDesc.compilerOptionEntryCount = static_cast<Uint32>(TargetOptions.size());
+        });
     }
+    TargetDesc.compilerOptionEntries    = TargetOptions.data();
+    TargetDesc.compilerOptionEntryCount = static_cast<Uint32>(TargetOptions.size());
 
-    // Compiler options (EmitSpirvDirectly, DebugInformation, etc.) are pre-resolved during Init() by
-    // ResolveCompilerOptions().
     slang::SessionDesc SessionDesc{
         .targets                  = &TargetDesc,
         .targetCount              = 1,
@@ -203,26 +216,31 @@ namespace SoulEngine {
     return Linked;
 }
 
-[[nodiscard]] auto GetTargetCode(slang::IComponentType* Linked, Slang::ComPtr<slang::IBlob>& DiagBlob)
-    -> std::expected<std::vector<Uint32>, ErrorMessage> {
+[[nodiscard]] auto GetTargetCode(slang::IComponentType*       Linked,
+                                 ShaderTarget                 Target,
+                                 Slang::ComPtr<slang::IBlob>& DiagBlob) -> std::expected<ShaderCode, ErrorMessage> {
     Slang::ComPtr<slang::IBlob> CodeBlob;
     if (auto Rc = Linked->getTargetCode(0, CodeBlob.writeRef(), DiagBlob.writeRef()); SLANG_FAILED(Rc) || !CodeBlob) {
         return std::unexpected(ErrorMessage(Format("Failed to generate target code: {}", DiagView(DiagBlob))));
     }
 
-    auto* Begin = static_cast<const Uint32*>(CodeBlob->getBufferPointer());
-    auto  Count = CodeBlob->getBufferSize() / sizeof(Uint32);
-    return std::vector<Uint32>(Begin, Begin + Count);
+    if (!CodeBlob->getBufferSize())
+        return std::unexpected(ErrorMessage("Slang generated empty shader code"));
+    if (Target == ShaderTarget::SPIRV && CodeBlob->getBufferSize() % sizeof(Uint32))
+        return std::unexpected(ErrorMessage("Invalid SPIR-V byte count"));
+    const auto* Begin = static_cast<const std::byte*>(CodeBlob->getBufferPointer());
+    return ShaderCode{.Target = Target, .Data = std::vector<std::byte>(Begin, Begin + CodeBlob->getBufferSize())};
 }
 
 /// @brief Retain the linked program for reflection and generate its target code.
 [[nodiscard]] auto LinkProgramAndGetCode(slang::ISession*                  Session,
+                                         ShaderTarget                      Target,
                                          std::span<slang::IComponentType*> Components,
                                          Slang::ComPtr<slang::IBlob>&      DiagBlob)
-    -> std::expected<std::pair<Slang::ComPtr<slang::IComponentType>, std::vector<Uint32>>, ErrorMessage> {
-    const auto GenerateCode = [&DiagBlob](Slang::ComPtr<slang::IComponentType>&& Linked)
-        -> std::expected<std::pair<Slang::ComPtr<slang::IComponentType>, std::vector<Uint32>>, ErrorMessage> {
-        return GetTargetCode(Linked.get(), DiagBlob).transform([&Linked](std::vector<Uint32>&& Code) {
+    -> std::expected<std::pair<Slang::ComPtr<slang::IComponentType>, ShaderCode>, ErrorMessage> {
+    const auto GenerateCode = [&DiagBlob, Target](Slang::ComPtr<slang::IComponentType>&& Linked)
+        -> std::expected<std::pair<Slang::ComPtr<slang::IComponentType>, ShaderCode>, ErrorMessage> {
+        return GetTargetCode(Linked.get(), Target, DiagBlob).transform([&Linked](ShaderCode&& Code) {
             return std::pair{std::move(Linked), std::move(Code)};
         });
     };
@@ -241,7 +259,8 @@ namespace SoulEngine {
     }
 
     const std::array ShaderEntries{&Desc.Vertex, &Desc.Fragment};
-    auto Session = CreateSession(m_GlobalSession.get(), m_CompilerOptions, Desc.IncludeDirs, ShaderEntries, false);
+    auto             Session =
+        CreateSession(m_GlobalSession.get(), m_CompilerOptions, Desc.IncludeDirs, ShaderEntries, false, Desc.Target);
     if (!Session)
         return std::unexpected(std::move(Session.error()));
 
@@ -281,7 +300,7 @@ namespace SoulEngine {
     Components.push_back(VertexEntryPoint->get());
     Components.push_back(FragmentEntryPoint->get());
 
-    auto Program = LinkProgramAndGetCode(Session->get(), Components, DiagBlob);
+    auto Program = LinkProgramAndGetCode(Session->get(), Desc.Target, Components, DiagBlob);
     if (!Program)
         return std::unexpected(std::move(Program.error()));
 
@@ -300,11 +319,6 @@ namespace SoulEngine {
         return std::unexpected(ErrorMessage(
             Format("Linked graphics reflection is missing fragment entry point '{}'", Desc.Fragment.EntryPoint)));
 
-    auto PipelineReflection = BuildGraphicsShaderReflection(Layout, VertexInfo, FragmentInfo);
-    if (!PipelineReflection) {
-        return std::unexpected(PipelineReflection.error().Append("Failed to build graphics pipeline reflection"));
-    }
-
     String VertexEntryPointName = String(VertexInfo->getName());
     if (ToShaderStage(VertexInfo->getStage()) != ShaderStage::Vertex) {
         return std::unexpected(ErrorMessage(Format("Entry point '{}' is not a vertex shader", VertexEntryPointName)));
@@ -315,6 +329,15 @@ namespace SoulEngine {
         return std::unexpected(
             ErrorMessage(Format("Entry point '{}' is not a fragment shader", FragmentEntryPointName)));
     }
+
+    if (Desc.Target == ShaderTarget::MetalLib)
+        return ShaderGraphicsProgram{.Code                   = std::move(Code),
+                                     .VertexEntryPointName   = std::move(VertexEntryPointName),
+                                     .FragmentEntryPointName = std::move(FragmentEntryPointName)};
+
+    auto PipelineReflection = BuildGraphicsShaderReflection(Layout, VertexInfo, FragmentInfo);
+    if (!PipelineReflection)
+        return std::unexpected(PipelineReflection.error().Append("Failed to build graphics pipeline reflection"));
 
     return ShaderGraphicsProgram{
         .Code                   = std::move(Code),
@@ -334,7 +357,8 @@ namespace SoulEngine {
         return std::unexpected(ErrorMessage("Compute shader compile requires a non-empty entry point"));
 
     const std::array ShaderEntries{&Desc.Compute};
-    auto Session = CreateSession(m_GlobalSession.get(), m_CompilerOptions, Desc.IncludeDirs, ShaderEntries, false);
+    auto             Session =
+        CreateSession(m_GlobalSession.get(), m_CompilerOptions, Desc.IncludeDirs, ShaderEntries, false, Desc.Target);
     if (!Session)
         return std::unexpected(std::move(Session.error()));
 
@@ -354,7 +378,7 @@ namespace SoulEngine {
     Components.push_back(*Module);
     Components.push_back(EntryPoint->get());
 
-    auto Program = LinkProgramAndGetCode(Session->get(), Components, DiagBlob);
+    auto Program = LinkProgramAndGetCode(Session->get(), Desc.Target, Components, DiagBlob);
     if (!Program)
         return std::unexpected(std::move(Program.error()));
 
@@ -370,6 +394,9 @@ namespace SoulEngine {
 
     if (ToShaderStage(EntryInfo->getStage()) != ShaderStage::Compute)
         return std::unexpected(ErrorMessage(Format("Entry point '{}' is not a compute shader", EntryInfo->getName())));
+
+    if (Desc.Target == ShaderTarget::MetalLib)
+        return ShaderComputeProgram{.Code = std::move(Code), .ComputeEntryPointName = String(EntryInfo->getName())};
 
     return BuildComputeShaderReflection(Layout, EntryInfo)
         .transform_error(
@@ -425,7 +452,8 @@ namespace SoulEngine {
     for (const auto& Entry : Desc.CallableEntries)
         ShaderEntries.push_back(&Entry);
 
-    auto Session = CreateSession(m_GlobalSession.get(), m_CompilerOptions, Desc.IncludeDirs, ShaderEntries, true);
+    auto Session = CreateSession(
+        m_GlobalSession.get(), m_CompilerOptions, Desc.IncludeDirs, ShaderEntries, true, ShaderTarget::SPIRV);
     if (!Session)
         return std::unexpected(std::move(Session.error()));
 
@@ -537,7 +565,7 @@ namespace SoulEngine {
     for (const auto& Entry : Entries)
         Components.push_back(Entry.EntryPoint.get());
 
-    auto Program = LinkProgramAndGetCode(Session->get(), Components, DiagBlob);
+    auto Program = LinkProgramAndGetCode(Session->get(), ShaderTarget::SPIRV, Components, DiagBlob);
     if (!Program)
         return std::unexpected(std::move(Program.error()));
 

@@ -46,6 +46,7 @@ export struct GraphicsCompileDesc {
 
     /// Additional include search directories.
     std::vector<Path> IncludeDirs = {};
+    ShaderTarget      Target      = ShaderTarget::SPIRV;
 
     [[nodiscard]] auto operator==(const GraphicsCompileDesc&) const -> bool = default;
 };
@@ -56,6 +57,7 @@ export struct ComputeCompileDesc {
 
     /// Additional include search directories.
     std::vector<Path> IncludeDirs = {};
+    ShaderTarget      Target      = ShaderTarget::SPIRV;
 
     [[nodiscard]] auto operator==(const ComputeCompileDesc&) const -> bool = default;
 };

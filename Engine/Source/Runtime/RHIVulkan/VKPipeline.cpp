@@ -204,15 +204,18 @@ auto VulkanGraphicsPipeline::Create(const VulkanResourceContext&   Context,
                                     StringView                     Name,
                                     const RHIGraphicsPipelineDesc& Desc)
     -> std::expected<UPtr<VulkanGraphicsPipeline>, ErrorMessage> {
-    auto Layout = VulkanPipelineLayout::Create(
+    const auto& Code = Desc.Program.Code;
+    if (Code.Target != ShaderTarget::SPIRV || Code.Data.empty() || Code.Data.size() % sizeof(Uint32))
+        return std::unexpected(ErrorMessage("Vulkan requires SPIR-V shader code"));
+    std::vector<Uint32> CodeWords(Code.Data.size() / sizeof(Uint32));
+    std::memcpy(CodeWords.data(), Code.Data.data(), Code.Data.size());
+    const std::span<const Uint32> Words(CodeWords);
+    auto                          Layout = VulkanPipelineLayout::Create(
         Desc.Program.Reflection, ShaderStage::Vertex | ShaderStage::Fragment, Context, Descriptors, Name);
     if (!Layout)
         return std::unexpected(Layout.error().Append("Failed to create graphics pipeline layout"));
     // Shader stages
-    if (Desc.Program.Code.empty())
-        return std::unexpected(ErrorMessage("Graphics shader program has no SPIR-V code"));
-
-    const auto&                CodeVec = Desc.Program.Code;
+    const auto                 CodeVec = Words;
     vk::ShaderModuleCreateInfo ModuleCI{
         .codeSize = CodeVec.size() * sizeof(Uint32),
         .pCode    = CodeVec.data(),
@@ -482,7 +485,13 @@ auto VulkanComputePipeline::Create(const VulkanResourceContext&  Context,
                                    StringView                    Name,
                                    const RHIComputePipelineDesc& Desc)
     -> std::expected<UPtr<VulkanComputePipeline>, ErrorMessage> {
-    auto Layout =
+    const auto& Code = Desc.Program.Code;
+    if (Code.Target != ShaderTarget::SPIRV || Code.Data.empty() || Code.Data.size() % sizeof(Uint32))
+        return std::unexpected(ErrorMessage("Vulkan requires SPIR-V shader code"));
+    std::vector<Uint32> CodeWords(Code.Data.size() / sizeof(Uint32));
+    std::memcpy(CodeWords.data(), Code.Data.data(), Code.Data.size());
+    const std::span<const Uint32> Words(CodeWords);
+    auto                          Layout =
         VulkanPipelineLayout::Create(Desc.Program.Reflection, ShaderStage::Compute, Context, Descriptors, Name);
     if (!Layout)
         return std::unexpected(Layout.error().Append("Failed to create compute pipeline layout"));
@@ -490,8 +499,8 @@ auto VulkanComputePipeline::Create(const VulkanResourceContext&  Context,
     vk::raii::ShaderModule ShaderModule = nullptr;
     {
         vk::ShaderModuleCreateInfo ModuleCI{
-            .codeSize = Desc.Program.Code.size() * sizeof(Uint32),
-            .pCode    = Desc.Program.Code.data(),
+            .codeSize = Words.size() * sizeof(Uint32),
+            .pCode    = Words.data(),
         };
         auto [ModuleResult, Module] = Context.GetDevice().createShaderModule(ModuleCI);
         if (ModuleResult != vk::Result::eSuccess)
@@ -588,14 +597,17 @@ struct VulkanRayTracingShaderStates {
                                                 const RHIRayTracingPipelineDesc& Desc)
     -> std::expected<VulkanRayTracingShaderStates, ErrorMessage> {
     const auto& Program = Desc.Program;
-    if (Program.Code.empty())
+    if (Program.Code.Target != ShaderTarget::SPIRV || Program.Code.Data.empty() ||
+        Program.Code.Data.size() % sizeof(Uint32))
         return std::unexpected(ErrorMessage("Ray-tracing shader program has no SPIR-V code"));
     if (Program.RayGenerationEntryPointName.empty())
         return std::unexpected(ErrorMessage("Ray-tracing shader program has no ray-generation entry point"));
 
+    std::vector<Uint32> CodeWords(Program.Code.Data.size() / sizeof(Uint32));
+    std::memcpy(CodeWords.data(), Program.Code.Data.data(), Program.Code.Data.size());
     vk::ShaderModuleCreateInfo ModuleCI{
-        .codeSize = Program.Code.size() * sizeof(Uint32),
-        .pCode    = Program.Code.data(),
+        .codeSize = Program.Code.Data.size(),
+        .pCode    = CodeWords.data(),
     };
     auto [ModuleResult, Module] = Device.createShaderModule(ModuleCI);
     if (ModuleResult != vk::Result::eSuccess) {

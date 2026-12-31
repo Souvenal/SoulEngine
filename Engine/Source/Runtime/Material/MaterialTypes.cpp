@@ -50,15 +50,15 @@ auto MaterialYamlRecord::SetShadingModel(String Value) -> void {
     return String(magic_enum::enum_name(ShadingModel));
 }
 
-[[nodiscard]] auto
-MaterialRecord::HasUnresolvedBindlessTextures(const std::unordered_map<Uint64, Uint32>& TextureIndices) const -> bool {
+[[nodiscard]] auto MaterialRecord::HasUnresolvedBindlessTextures(
+    const std::unordered_map<Uint64, RHIBindlessTextureHandle>& TextureHandles) const -> bool {
     const auto FirstSlot = [this](TextureType Type) -> TextureDataHandle {
         const auto Slot =
             std::ranges::find_if(Textures, [Type](const TextureRecord& Record) -> bool { return Record.Type == Type; });
         return Slot == Textures.end() ? TextureDataHandle{} : Slot->Texture;
     };
-    const auto IsUnresolved = [&TextureIndices](const TextureDataHandle& Texture) -> bool {
-        return Texture && Texture->Texture && !TextureIndices.contains(Texture->Texture->GetId());
+    const auto IsUnresolved = [&TextureHandles](const TextureDataHandle& Texture) -> bool {
+        return Texture && Texture->Texture && !TextureHandles.contains(Texture->Texture->GetId());
     };
 
     auto BaseColor = FirstSlot(TextureType::BaseColor);
@@ -85,27 +85,21 @@ MaterialRecord::HasUnresolvedBindlessTextures(const std::unordered_map<Uint64, U
     return IsUnresolved(Metallic) || IsUnresolved(Roughness);
 }
 
-[[nodiscard]] auto MaterialRecord::BuildGpuData(const std::unordered_map<Uint64, Uint32>& TextureIndices) const
+[[nodiscard]] auto
+MaterialRecord::BuildGpuData(const std::unordered_map<Uint64, RHIBindlessTextureHandle>& TextureHandles) const
     -> GpuData {
     const auto FirstSlot = [this](TextureType Type) -> TextureDataHandle {
         const auto Slot =
             std::ranges::find_if(Textures, [Type](const TextureRecord& Record) -> bool { return Record.Type == Type; });
         return Slot == Textures.end() ? TextureDataHandle{} : Slot->Texture;
     };
-    const auto ResolveTexture = [&TextureIndices](const TextureDataHandle& Texture) -> std::array<Uint32, 2> {
-        if (!Texture || !Texture->Texture)
-            return {};
-        const auto Index = TextureIndices.find(Texture->Texture->GetId());
-        return Index != TextureIndices.end() ? std::array<Uint32, 2>{Index->second, 0} : std::array<Uint32, 2>{};
-    };
-
     GpuData Result{
         .Ambient                   = hlslpp::interop::float3{Ambient},
         .Diffuse                   = hlslpp::interop::float3{Diffuse},
         .Specular                  = hlslpp::interop::float3{Specular},
         .Emissive                  = hlslpp::interop::float3{Emissive},
         .Transparent               = hlslpp::interop::float3{Transparent},
-        .Reflective                = hlslpp::interop::float3{Reflective},
+        .Reflective                = hlslpp::interop::float4{hlslpp::float4{Reflective, 0.0f}},
         .Opacity                   = Opacity,
         .BumpScaling               = BumpScaling,
         .Shininess                 = Shininess,
@@ -121,7 +115,7 @@ MaterialRecord::HasUnresolvedBindlessTextures(const std::unordered_map<Uint64, U
         .BaseColorFactor           = hlslpp::interop::float4{BaseColorFactor},
         .MetallicFactor            = MetallicFactor,
         .RoughnessFactor           = RoughnessFactor,
-        .SheenColorFactor          = hlslpp::interop::float3{SheenColorFactor},
+        .SheenColorFactor          = hlslpp::interop::float4{hlslpp::float4{SheenColorFactor, 0.0f}},
         .SheenRoughnessFactor      = SheenRoughnessFactor,
         .ClearcoatFactor           = ClearcoatFactor,
         .ClearcoatRoughnessFactor  = ClearcoatRoughnessFactor,
@@ -129,6 +123,16 @@ MaterialRecord::HasUnresolvedBindlessTextures(const std::unordered_map<Uint64, U
         .VolumeThicknessFactor     = VolumeThicknessFactor,
         .VolumeAttenuationDistance = VolumeAttenuationDistance,
         .VolumeAttenuationColor    = hlslpp::interop::float3{VolumeAttenuationColor},
+    };
+
+    const auto ResolveTexture = [&](const TextureDataHandle& Texture, Uint32 Bit) -> RHIBindlessTextureHandle {
+        if (!Texture || !Texture->Texture)
+            return {};
+        const auto Handle = TextureHandles.find(Texture->Texture->GetId());
+        if (Handle == TextureHandles.end())
+            return {};
+        Result.TextureMask |= 1U << Bit;
+        return Handle->second;
     };
 
     auto BaseColor = FirstSlot(TextureType::BaseColor);
@@ -143,23 +147,23 @@ MaterialRecord::HasUnresolvedBindlessTextures(const std::unordered_map<Uint64, U
 
     const auto GltfMetallicRoughness = FirstSlot(TextureType::GltfMetallicRoughness);
 
-    Result.BaseColorTexture = ResolveTexture(BaseColor);
-    Result.NormalTexture    = ResolveTexture(Normal);
+    Result.BaseColorTexture = ResolveTexture(BaseColor, 0);
+    Result.NormalTexture    = ResolveTexture(Normal, 1);
     if (GltfMetallicRoughness) {
-        Result.MetallicRoughnessTexture = ResolveTexture(GltfMetallicRoughness);
+        Result.MetallicRoughnessTexture = ResolveTexture(GltfMetallicRoughness, 2);
     } else {
         const auto Metallic                = FirstSlot(TextureType::Metalness);
         const auto Roughness               = FirstSlot(TextureType::DiffuseRoughness);
         const bool SharedMetallicRoughness = Metallic && Roughness && Metallic->Texture == Roughness->Texture;
         if (SharedMetallicRoughness) {
-            Result.MetallicRoughnessTexture = ResolveTexture(Metallic);
+            Result.MetallicRoughnessTexture = ResolveTexture(Metallic, 2);
         } else {
-            Result.MetallicTexture  = ResolveTexture(Metallic);
-            Result.RoughnessTexture = ResolveTexture(Roughness);
+            Result.MetallicTexture  = ResolveTexture(Metallic, 3);
+            Result.RoughnessTexture = ResolveTexture(Roughness, 4);
         }
     }
-    Result.OcclusionTexture = ResolveTexture(FirstSlot(TextureType::AmbientOcclusion));
-    Result.EmissiveTexture  = ResolveTexture(EmissiveSlot);
+    Result.OcclusionTexture = ResolveTexture(FirstSlot(TextureType::AmbientOcclusion), 5);
+    Result.EmissiveTexture  = ResolveTexture(EmissiveSlot, 6);
     return Result;
 }
 

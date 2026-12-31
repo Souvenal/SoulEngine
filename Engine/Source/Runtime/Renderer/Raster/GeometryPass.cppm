@@ -31,12 +31,15 @@ export class VertexPullingGeometryPass {
         RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>         InstanceBuffer;
         RGBufferView<RHIBufferUsage::Indirect, RHIAccess::Read>        IndirectBuffer;
         RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>         GeometryBuffer;
-        RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>         MaterialBuffer;
-        RGBufferView<RHIBufferUsage::Constant, RHIAccess::Read>        FrameBuffer;
-        RGBufferView<RHIBufferUsage::Constant, RHIAccess::Read>        ViewBuffer;
-        RHIRef<RHISampler>                                             LinearSampler      = nullptr;
-        RHIRef<RHISampler>                                             AnisotropicSampler = nullptr;
-        Uint32                                                         DrawCount          = 0;
+        /// @brief Buffers accessed through GPU addresses in the geometry table.
+        std::vector<RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read, RHISyncStage::VertexShader>>
+                                                                GeometryStreams = {};
+        RGBufferView<RHIBufferUsage::Storage, RHIAccess::Read>  MaterialBuffer;
+        RGBufferView<RHIBufferUsage::Constant, RHIAccess::Read> FrameBuffer;
+        RGBufferView<RHIBufferUsage::Constant, RHIAccess::Read> ViewBuffer;
+        RHIRef<RHISampler>                                      LinearSampler      = nullptr;
+        RHIRef<RHISampler>                                      AnisotropicSampler = nullptr;
+        Uint32                                                  DrawCount          = 0;
     };
 
     /// @brief Resolves the GBuffer attachments and clear values shared by raster geometry passes.

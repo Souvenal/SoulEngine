@@ -45,6 +45,8 @@ class ReflectionTest : public ::testing::Test {
             "ReflectionNestedParameterBlock.slang",
             "ReflectionFixedArray.slang",
             "ReflectionShaderDefines.slang",
+            "ReflectionStageAndBufferLayout.slang",
+            "ReflectionBufferArrays.slang",
         };
 
         for (StringView Fixture : Fixtures) {
@@ -203,6 +205,113 @@ TEST_F(ReflectionTest, ResourceBindings) {
     EXPECT_EQ(Sampler.BindingIndex, 2U);
     EXPECT_EQ(Sampler.ParameterPath, "g_sam");
     EXPECT_EQ(Sampler.Type, ShaderResourceType::Sampler);
+}
+
+TEST_F(ReflectionTest, EntryPointBindingsAndBufferMemberLayouts) {
+    auto Result = CompileGraphicsForReflection(ShaderPath("ReflectionStageAndBufferLayout.slang"));
+    ASSERT_TRUE(Result) << Result.error().ToString();
+    const auto& Reflection = Result->Reflection;
+
+    ASSERT_EQ(Reflection.StageBindings.size(), 2U);
+    const auto Vertex = std::ranges::find(Reflection.StageBindings, ShaderStage::Vertex, &ShaderStageBindings::Stage);
+    const auto Fragment =
+        std::ranges::find(Reflection.StageBindings, ShaderStage::Fragment, &ShaderStageBindings::Stage);
+    ASSERT_NE(Vertex, Reflection.StageBindings.end());
+    ASSERT_NE(Fragment, Reflection.StageBindings.end());
+    ASSERT_EQ(Vertex->BindingSets.size(), 0U);
+    ASSERT_EQ(Fragment->BindingSets.size(), 0U);
+    ASSERT_EQ(Vertex->PushConstants.size(), 1U);
+    ASSERT_EQ(Fragment->PushConstants.size(), 1U);
+    EXPECT_EQ(Vertex->PushConstants.front().ParameterPath, "vertexScale");
+    EXPECT_EQ(Fragment->PushConstants.front().ParameterPath, "fragmentScale");
+
+    ASSERT_EQ(Reflection.BindingSets.size(), 3U);
+    const auto FrameSet = std::ranges::find(Reflection.BindingSets, 0U, &ShaderBindingSet::SetIndex);
+    ASSERT_NE(FrameSet, Reflection.BindingSets.end());
+    const auto FrameBinding = FrameSet->FindBinding("g_frame.frame");
+    ASSERT_TRUE(FrameBinding);
+    ASSERT_TRUE(FrameBinding->get().BufferLayout);
+    const auto& FrameLayout = *FrameBinding->get().BufferLayout;
+    EXPECT_GT(FrameLayout.Size, 0U);
+    EXPECT_GE(FrameLayout.Members.size(), 3U);
+    const auto Transform =
+        std::ranges::find(FrameLayout.Members, String("g_frame.frame.transform"), &ShaderBufferMember::ParameterPath);
+    const auto Exposure =
+        std::ranges::find(FrameLayout.Members, String("g_frame.frame.exposure"), &ShaderBufferMember::ParameterPath);
+    ASSERT_NE(Transform, FrameLayout.Members.end());
+    ASSERT_NE(Exposure, FrameLayout.Members.end());
+    EXPECT_EQ(Transform->Offset, 0U);
+    EXPECT_EQ(Transform->ValueType.RowCount, 4U);
+    EXPECT_EQ(Transform->ValueType.ColumnCount, 4U);
+    EXPECT_GT(Transform->Size, 0U);
+    EXPECT_GT(Transform->Stride, 0U);
+    EXPECT_GT(Exposure->Offset, Transform->Offset);
+
+    const auto InstanceSet = std::ranges::find(Reflection.BindingSets, 2U, &ShaderBindingSet::SetIndex);
+    ASSERT_NE(InstanceSet, Reflection.BindingSets.end());
+    const auto InstanceBinding = InstanceSet->FindBinding("g_instances");
+    ASSERT_TRUE(InstanceBinding);
+    ASSERT_TRUE(InstanceBinding->get().BufferLayout);
+    const auto& InstanceLayout = *InstanceBinding->get().BufferLayout;
+    EXPECT_GT(InstanceLayout.Stride, 0U);
+    EXPECT_EQ(InstanceLayout.Members.size(), 2U);
+    const auto Position =
+        std::ranges::find(InstanceLayout.Members, String("g_instances.position"), &ShaderBufferMember::ParameterPath);
+    const auto MaterialIndex = std::ranges::find(
+        InstanceLayout.Members, String("g_instances.materialIndex"), &ShaderBufferMember::ParameterPath);
+    ASSERT_NE(Position, InstanceLayout.Members.end());
+    ASSERT_NE(MaterialIndex, InstanceLayout.Members.end());
+    EXPECT_EQ(Position->Offset, 0U);
+    EXPECT_GT(MaterialIndex->Offset, Position->Offset);
+    EXPECT_GT(Position->Stride, 0U);
+}
+
+TEST_F(ReflectionTest, ReflectsBufferArrayDimensionsAndElementMembers) {
+    auto Result = ShaderCompiler::Get().CompileCompute(ComputeCompileDesc{
+        .Compute = {.SourcePath = ShaderPath("ReflectionBufferArrays.slang"), .EntryPoint = "computeMain"},
+    });
+    ASSERT_TRUE(Result) << Result.error().ToString();
+    const auto Binding = Result->Reflection.FindBinding("g_frames");
+    ASSERT_TRUE(Binding);
+    ASSERT_TRUE(Binding->second.BufferLayout);
+    const auto& Members = Binding->second.BufferLayout->Members;
+    ASSERT_EQ(Members.size(), 4U);
+
+    const auto& Lights = Members[1];
+    EXPECT_EQ(Lights.ParameterPath, "g_frames.lights");
+    EXPECT_EQ(Lights.Offset, 16U);
+    ASSERT_EQ(Lights.ArrayDimensions.size(), 1U);
+    const auto [LightCount, LightStride] = Lights.ArrayDimensions[0];
+    EXPECT_EQ(LightCount, 3U);
+    EXPECT_EQ(LightStride, 32U);
+    EXPECT_GT(Lights.Size, LightStride);
+    EXPECT_GE(Lights.Stride, Lights.Size);
+
+    ASSERT_EQ(Lights.ArrayElementMembers.size(), 2U);
+    const auto& Intensity = Lights.ArrayElementMembers[1];
+    EXPECT_EQ(Intensity.ParameterPath, "g_frames.lights[].intensity");
+    EXPECT_EQ(Intensity.Offset, 16U);
+    EXPECT_EQ(Lights.Offset + LightStride + Intensity.Offset, 64U);
+
+    const auto& Grid = Members[2];
+    ASSERT_EQ(Grid.ArrayDimensions.size(), 2U);
+    const auto [RowCount, RowStride]       = Grid.ArrayDimensions[0];
+    const auto [ColumnCount, ColumnStride] = Grid.ArrayDimensions[1];
+    EXPECT_EQ(RowCount, 2U);
+    EXPECT_EQ(RowStride, 96U);
+    EXPECT_EQ(ColumnCount, 3U);
+    EXPECT_EQ(ColumnStride, 32U);
+    ASSERT_EQ(Grid.ArrayElementMembers.size(), 2U);
+    EXPECT_EQ(Grid.ArrayElementMembers[1].ParameterPath, "g_frames.grid[][].intensity");
+    EXPECT_EQ(Grid.ArrayElementMembers[1].Offset, Intensity.Offset);
+    EXPECT_EQ(Grid.Offset + RowStride + 2 * ColumnStride + Grid.ArrayElementMembers[1].Offset, 288U);
+
+    const auto& Samples = Members[3];
+    ASSERT_EQ(Samples.ArrayDimensions.size(), 1U);
+    const auto [SampleCount, SampleStride] = Samples.ArrayDimensions[0];
+    EXPECT_EQ(SampleCount, 4U);
+    EXPECT_EQ(SampleStride, 4U);
+    EXPECT_TRUE(Samples.ArrayElementMembers.empty());
 }
 
 TEST_F(ReflectionTest, ExplicitDescriptorSet) {

@@ -14,9 +14,9 @@ import std;
 
 namespace SoulEngine {
 
-/// @brief Resolve completed global bindless indices and enqueue missing textures for the next RHI frame.
-export [[nodiscard]] auto ResolveBindlessTextureIndices(std::span<const RHIRef<RHITexture>> Textures)
-    -> std::expected<std::unordered_map<Uint64, Uint32>, ErrorMessage>;
+/// @brief Resolve completed global bindless handles and enqueue missing textures for the next RHI frame.
+export [[nodiscard]] auto ResolveBindlessTextureHandles(std::span<const RHIRef<RHITexture>> Textures)
+    -> std::expected<std::unordered_map<Uint64, RHIBindlessTextureHandle>, ErrorMessage>;
 
 /// @brief Shared frame constant-buffer ABI used by every renderer.
 export struct alignas(16) RendererFrameConstants {
@@ -119,9 +119,9 @@ export struct SceneGpuData {
     std::vector<RHIRef<RHIBottomLevelAccelerationStructure>> GeometryBlas         = {};
     std::vector<VertexInputBuffers>                          GeometryVertexInputs = {};
 
-    [[nodiscard]] static auto Create(std::span<const InstanceRecord>           Instances,
-                                     std::span<const LightRecord>              Lights,
-                                     const std::unordered_map<Uint64, Uint32>& TextureIndices,
+    [[nodiscard]] static auto Create(std::span<const InstanceRecord>                             Instances,
+                                     std::span<const LightRecord>                                Lights,
+                                     const std::unordered_map<Uint64, RHIBindlessTextureHandle>& TextureHandles,
                                      bool IncludeVertexInputs = false) -> SceneGpuData {
         SceneGpuData                                      Result      = {};
         std::unordered_map<const GeometryRecord*, Uint32> GeometryIDs = {};
@@ -157,13 +157,13 @@ export struct SceneGpuData {
             Uint32 MaterialID = 0;
             if (SourceInstance.Material) {
                 const auto* Record = std::addressof(*SourceInstance.Material);
-                if (Record->HasUnresolvedBindlessTextures(TextureIndices))
+                if (Record->HasUnresolvedBindlessTextures(TextureHandles))
                     continue;
                 const auto [MaterialIt, MaterialInserted] =
                     MaterialIDs.emplace(Record, static_cast<Uint32>(Result.MaterialRecords.size()));
                 MaterialID = MaterialIt->second;
                 if (MaterialInserted) {
-                    Result.MaterialRecords.emplace_back(Record->BuildGpuData(TextureIndices));
+                    Result.MaterialRecords.emplace_back(Record->BuildGpuData(TextureHandles));
                 }
             }
             Result.InstanceRecords.emplace_back(SourceInstance.BuildGpuData(GeometryID, MaterialID));

@@ -277,7 +277,8 @@ export struct MaterialRecord {
         alignas(16) hlslpp::interop::float3 Specular    = hlslpp::interop::float3{hlslpp::float3{0.0f, 0.0f, 0.0f}};
         alignas(16) hlslpp::interop::float3 Emissive    = hlslpp::interop::float3{hlslpp::float3{0.0f, 0.0f, 0.0f}};
         alignas(16) hlslpp::interop::float3 Transparent = hlslpp::interop::float3{hlslpp::float3{0.0f, 0.0f, 0.0f}};
-        alignas(16) hlslpp::interop::float3 Reflective  = hlslpp::interop::float3{hlslpp::float3{0.0f, 0.0f, 0.0f}};
+        alignas(16) hlslpp::interop::float4 Reflective  = hlslpp::interop::float4{
+            hlslpp::float4{0.0f, 0.0f, 0.0f, 0.0f}};
 
         Float32 Opacity           = 1.0f;
         Float32 BumpScaling       = 1.0f;
@@ -296,8 +297,8 @@ export struct MaterialRecord {
             hlslpp::float4{1.0f, 1.0f, 1.0f, 1.0f}};
         Float32 MetallicFactor                               = 0.0f;
         Float32 RoughnessFactor                              = 0.42f;
-        alignas(16) hlslpp::interop::float3 SheenColorFactor = hlslpp::interop::float3{
-            hlslpp::float3{0.0f, 0.0f, 0.0f}};
+        alignas(16) hlslpp::interop::float4 SheenColorFactor = hlslpp::interop::float4{
+            hlslpp::float4{0.0f, 0.0f, 0.0f, 0.0f}};
         Float32 SheenRoughnessFactor                               = 0.0f;
         Float32 ClearcoatFactor                                    = 0.0f;
         Float32 ClearcoatRoughnessFactor                           = 0.0f;
@@ -307,22 +308,22 @@ export struct MaterialRecord {
         alignas(16) hlslpp::interop::float3 VolumeAttenuationColor = hlslpp::interop::float3{
             hlslpp::float3{1.0f, 1.0f, 1.0f}};
 
-        // Texture handles use {descriptor slot, sampler slot}; {0, 0} is the null handle, and the global
-        // bindless table reserves descriptor slot 0. std430 aligns uint2 to 8 bytes, so every handle must be
-        // 8-aligned to match the Slang-side MaterialRecord layout.
-        alignas(8) std::array<Uint32, 2> BaseColorTexture         = {};
-        alignas(8) std::array<Uint32, 2> NormalTexture            = {};
-        alignas(8) std::array<Uint32, 2> MetallicRoughnessTexture = {};
-        alignas(8) std::array<Uint32, 2> MetallicTexture          = {};
-        alignas(8) std::array<Uint32, 2> RoughnessTexture         = {};
-        alignas(8) std::array<Uint32, 2> OcclusionTexture         = {};
-        alignas(8) std::array<Uint32, 2> EmissiveTexture          = {};
+        RHIBindlessTextureHandle BaseColorTexture         = {};
+        RHIBindlessTextureHandle NormalTexture            = {};
+        RHIBindlessTextureHandle MetallicRoughnessTexture = {};
+        RHIBindlessTextureHandle MetallicTexture          = {};
+        RHIBindlessTextureHandle RoughnessTexture         = {};
+        RHIBindlessTextureHandle OcclusionTexture         = {};
+        RHIBindlessTextureHandle EmissiveTexture          = {};
+        Uint32                   TextureMask = 0; ///< Bits follow the seven texture fields in declaration order.
     };
 
-    [[nodiscard]] auto HasUnresolvedBindlessTextures(const std::unordered_map<Uint64, Uint32>& TextureIndices) const
+    [[nodiscard]] auto
+    HasUnresolvedBindlessTextures(const std::unordered_map<Uint64, RHIBindlessTextureHandle>& TextureHandles) const
         -> bool;
 
-    [[nodiscard]] auto BuildGpuData(const std::unordered_map<Uint64, Uint32>& TextureIndices) const -> GpuData;
+    [[nodiscard]] auto BuildGpuData(const std::unordered_map<Uint64, RHIBindlessTextureHandle>& TextureHandles) const
+        -> GpuData;
 };
 
 static_assert(sizeof(MaterialRecord::GpuData) == 304);
@@ -330,11 +331,12 @@ static_assert(offsetof(MaterialRecord::GpuData, Ambient) == 0);
 static_assert(offsetof(MaterialRecord::GpuData, Diffuse) == 16);
 static_assert(offsetof(MaterialRecord::GpuData, Specular) == 32);
 static_assert(offsetof(MaterialRecord::GpuData, Emissive) == 48);
-static_assert(offsetof(MaterialRecord::GpuData, Opacity) == 92);
-static_assert(offsetof(MaterialRecord::GpuData, AlphaMode) == 132);
-static_assert(offsetof(MaterialRecord::GpuData, AlphaCutoff) == 136);
+static_assert(offsetof(MaterialRecord::GpuData, Opacity) == 96);
+static_assert(offsetof(MaterialRecord::GpuData, AlphaMode) == 136);
+static_assert(offsetof(MaterialRecord::GpuData, AlphaCutoff) == 140);
 static_assert(offsetof(MaterialRecord::GpuData, BaseColorFactor) == 144);
 static_assert(offsetof(MaterialRecord::GpuData, SheenColorFactor) == 176);
+static_assert(offsetof(MaterialRecord::GpuData, SheenRoughnessFactor) == 192);
 static_assert(offsetof(MaterialRecord::GpuData, VolumeAttenuationColor) == 224);
 // Handle offsets mirror the Slang MaterialRecord std430 layout (uint2 aligns to 8, so the first handle starts
 // at 240, not 236).
@@ -345,5 +347,6 @@ static_assert(offsetof(MaterialRecord::GpuData, MetallicTexture) == 264);
 static_assert(offsetof(MaterialRecord::GpuData, RoughnessTexture) == 272);
 static_assert(offsetof(MaterialRecord::GpuData, OcclusionTexture) == 280);
 static_assert(offsetof(MaterialRecord::GpuData, EmissiveTexture) == 288);
+static_assert(offsetof(MaterialRecord::GpuData, TextureMask) == 296);
 
 } // namespace SoulEngine

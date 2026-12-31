@@ -3,6 +3,9 @@ module;
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
+#if defined(__APPLE__)
+#include <imgui_impl_metal4.h>
+#endif
 #include <imgui_threaded_rendering.h>
 
 module Editor;
@@ -72,6 +75,11 @@ auto Editor::BindPresentation(IWindowSystem* WindowSys, RHIRenderDevice* RenderD
     case RHIBackendType::Vulkan:
         m_TextureQueue.UpdateTexFunc = ImGui_ImplVulkan_UpdateTexture;
         break;
+#if defined(__APPLE__)
+    case RHIBackendType::Metal:
+        m_TextureQueue.UpdateTexFunc = ImGui_ImplMetal4_UpdateTexture;
+        break;
+#endif
     case RHIBackendType::Unknown:
         return std::unexpected(
             ErrorMessage(Format("Editor cannot use RHI backend type '{}'", magic_enum::enum_name(RHIType))));

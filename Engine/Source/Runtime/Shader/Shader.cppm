@@ -45,6 +45,9 @@ export enum class ShaderStage : Uint16 {
     Callable      = 1 << 13,
 };
 
+/// @brief Binary target format for a linked graphics or compute program.
+export enum class ShaderTarget : Uint8 { Unknown = 0, SPIRV, DXIL, MetalLib };
+
 /// @brief Scalar types represented in shader reflection.
 export enum class ShaderScalarType : Uint8 {
     Unknown = 0,
@@ -105,15 +108,37 @@ export struct ShaderValueType {
     Uint32           ColumnCount = 1;
 };
 
+/// @brief Reflected field layout inside a constant or storage buffer.
+export struct ShaderBufferMember {
+    String                                 ParameterPath = {};
+    ShaderValueType                        ValueType     = {};
+    Uint32                                 Offset        = 0;
+    Uint32                                 Size = 0; ///< Byte size of the whole field, including any array dimensions.
+    Uint32                                 Stride              = 0; ///< Byte stride of the whole field type.
+    /// Array dimensions from outermost to innermost, each as (element count, element stride in bytes).
+    std::vector<std::pair<Uint32, Uint32>> ArrayDimensions     = {};
+    /// Innermost struct fields with element-relative offsets and [] per array dimension in their paths.
+    std::vector<ShaderBufferMember>        ArrayElementMembers = {};
+};
+
+/// @brief Reflected byte layout of a shader buffer value.
+export struct ShaderBufferLayout {
+    Uint32                          Size    = 0;
+    Uint32                          Stride  = 0;
+    std::vector<ShaderBufferMember> Members = {};
+};
+
 /// @brief Reflected shader-visible resource binding.
 export struct ShaderBinding {
     /// Shader parameter access path, e.g. "g_frame.cb"; not a resource key or file path.
-    String              ParameterPath = {};
-    Uint32              BindingIndex  = 0;
-    ShaderResourceType  Type          = ShaderResourceType::Unknown;
+    String                            ParameterPath = {};
+    Uint32                            BindingIndex  = 0;
+    ShaderResourceType                Type          = ShaderResourceType::Unknown;
     /// Shader-declared access direction; samplers and acceleration structures stay Unknown.
-    ShaderBindingAccess Access        = ShaderBindingAccess::Unknown;
-    Uint32              ArrayCount    = 1;
+    ShaderBindingAccess               Access        = ShaderBindingAccess::Unknown;
+    Uint32                            ArrayCount    = 1;
+    /// Present for constant and storage buffers with a finite reflected layout.
+    std::optional<ShaderBufferLayout> BufferLayout  = std::nullopt;
 };
 
 /// @brief Reflected resource bindings in one descriptor set.
@@ -131,6 +156,16 @@ export struct ShaderPushConstant {
     String ParameterPath = {};
     Uint32 Offset        = 0; ///< Byte offset in the push-constant block.
     Uint32 Size          = 0; ///< Size in bytes.
+};
+
+/// @brief Resource and push-constant bindings used by one shader stage.
+///
+/// Contains entry-point parameters and push constants. Global program parameters remain in
+/// ShaderReflection::BindingSets because Slang does not report their per-entry-point use.
+export struct ShaderStageBindings {
+    ShaderStage                     Stage         = ShaderStage::Unknown;
+    std::vector<ShaderBindingSet>   BindingSets   = {};
+    std::vector<ShaderPushConstant> PushConstants = {};
 };
 
 /// @brief Reflected specialization constant (Slang [SpecializationConstant]).
@@ -158,7 +193,10 @@ export struct ShaderVertexInputAttribute {
 
 /// @brief Normalized pipeline reflection data.
 export struct ShaderReflection {
+    /// Pipeline-level global resource declarations, grouped by logical set.
     std::vector<ShaderBindingSet>             BindingSets             = {}; ///< Populated sets in index order.
+    /// Entry-point-local resources and push constants, grouped by shader stage.
+    std::vector<ShaderStageBindings>          StageBindings           = {};
     std::vector<ShaderPushConstant>           PushConstants           = {};
     std::vector<ShaderVertexInputAttribute>   VertexInputs            = {};
     std::vector<ShaderSpecializationConstant> SpecializationConstants = {};
@@ -177,23 +215,25 @@ export struct ShaderReflection {
         -> std::optional<std::reference_wrapper<const ShaderSpecializationConstant>>;
 };
 
+/// @brief Target-tagged shader binary shared by compiler and RHI backends.
+export struct ShaderCode {
+    ShaderTarget           Target = ShaderTarget::Unknown;
+    std::vector<std::byte> Data   = {};
+};
+
 /// @brief Compiled shader artifact for one graphics pipeline shader combination.
 export struct ShaderGraphicsProgram {
-    /// @brief SPIR-V binary as 32-bit words.
-    ///
-    /// SPIR-V binary is defined as 32-bit words, and Vulkan consumes shader module code through a uint32_t
-    /// pointer rather than a byte buffer.
-    std::vector<Uint32> Code                   = {};
-    String              VertexEntryPointName   = {};
-    String              FragmentEntryPointName = {};
-    ShaderReflection    Reflection             = {};
+    ShaderCode       Code                   = {};
+    String           VertexEntryPointName   = {};
+    String           FragmentEntryPointName = {};
+    ShaderReflection Reflection             = {};
 };
 
 /// @brief Compiled shader artifact for one compute pipeline.
 export struct ShaderComputeProgram {
-    std::vector<Uint32> Code                  = {};
-    String              ComputeEntryPointName = {};
-    ShaderReflection    Reflection            = {};
+    ShaderCode       Code                  = {};
+    String           ComputeEntryPointName = {};
+    ShaderReflection Reflection            = {};
 };
 
 /// @brief Logical category of one ray-tracing hit group.
@@ -213,8 +253,7 @@ export struct ShaderRayTracingHitGroup {
 
 /// @brief Compiled shader artifact for one linked ray-tracing pipeline program.
 export struct ShaderRayTracingProgram {
-    /// SPIR-V binary containing all selected ray-tracing entry points.
-    std::vector<Uint32>                   Code                        = {};
+    ShaderCode                            Code                        = {};
     String                                RayGenerationEntryPointName = {};
     std::vector<String>                   MissEntryPointNames         = {};
     std::vector<ShaderRayTracingHitGroup> HitGroups                   = {};

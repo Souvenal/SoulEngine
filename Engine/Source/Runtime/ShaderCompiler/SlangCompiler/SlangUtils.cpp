@@ -14,18 +14,6 @@ namespace SoulEngine {
 
 [[nodiscard]] auto ResolveCompilerOptions() -> std::vector<slang::CompilerOptionEntry> {
     std::vector<slang::CompilerOptionEntry> Options;
-    // EmitSpirvDirectly
-
-    Options.push_back({
-        .name  = slang::CompilerOptionName::EmitSpirvDirectly,
-        .value = {.intValue0 = 1},
-    });
-    // VulkanUseEntryPointName
-
-    Options.push_back({
-        .name  = slang::CompilerOptionName::VulkanUseEntryPointName,
-        .value = {.intValue0 = 1},
-    });
     // DebugInformation
 
     const bool WantDebug = CVarShaderDebugInfo.Get();

@@ -14,6 +14,15 @@ import RHI.PassGraph;
 
 namespace SoulEngine {
 
+/// @brief Opaque sampled-texture bytes for the active shader ABI. Copy verbatim into GPU records.
+export struct alignas(8) RHIBindlessTextureHandle {
+    std::array<std::byte, 8> Data                                                      = {};
+    auto                     operator==(const RHIBindlessTextureHandle&) const -> bool = default;
+};
+
+static_assert(sizeof(RHIBindlessTextureHandle) == 8);
+static_assert(alignof(RHIBindlessTextureHandle) == 8);
+
 /// @brief Dear ImGui overlay data attached on Render and recorded on RHI before presentation.
 ///
 /// The frame packet owns the snapshot. The Editor owns the texture queue and mutex.
@@ -40,6 +49,7 @@ export struct RenderResult {
 export enum class RHIBackendType {
     Unknown = 0,
     Vulkan,
+    Metal,
 };
 
 /// @brief Backend-independent completion point for one submitted frame.
@@ -94,13 +104,13 @@ export class RHIRenderDevice {
     /// @brief Queue registration of sampled textures in the device-wide bindless table.
     ///
     /// The request copies its references and executes on the RHI thread for the current frame. The completed
-    /// descriptor index becomes observable through FindBindlessTextureIndex after the task publishes it.
+    /// handle becomes observable through FindBindlessTextureHandle after the task publishes it.
     [[nodiscard]] virtual auto RegisterBindlessTextures(std::span<const RHIRef<RHITexture>> Textures)
         -> std::expected<void, ErrorMessage>;
 
-    /// @brief Find a completed device-wide bindless index for a texture.
-    [[nodiscard]] virtual auto FindBindlessTextureIndex(const RHIRef<RHITexture>& Texture) const
-        -> std::optional<Uint32>;
+    /// @brief Find a completed device-wide bindless handle for a texture.
+    [[nodiscard]] virtual auto FindBindlessTextureHandle(const RHIRef<RHITexture>& Texture) const
+        -> std::optional<RHIBindlessTextureHandle>;
 
     /// @brief Upload a texture's full mip-0 texels, callable from any thread. Same call-site snapshot
     /// and same-frame visibility contract as UploadBuffer. Data.size() must equal Width × Height × Channels.

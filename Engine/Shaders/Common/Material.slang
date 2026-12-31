@@ -11,18 +11,13 @@ public struct MaterialSurface {
     public float  occlusion;
 };
 
-public bool hasTexture(Texture2D<float4>.Handle handle) {
-    uint2 value = (uint2)handle;
-    return value.x != 0 || value.y != 0;
-}
-
 public struct MaterialRecord {
     public float3 ambient;
     public float3 diffuse;
     public float3 specular;
     public float3 emissive;
     public float3 transparent;
-    public float3 reflective;
+    public float4 reflective;
 
     public float opacity;
     public float bumpScaling;
@@ -40,7 +35,7 @@ public struct MaterialRecord {
     public float4 baseColorFactor;
     public float metallicFactor;
     public float roughnessFactor;
-    public float3 sheenColorFactor;
+    public float4 sheenColorFactor;
     public float sheenRoughnessFactor;
     public float clearcoatFactor;
     public float clearcoatRoughnessFactor;
@@ -56,6 +51,11 @@ public struct MaterialRecord {
     public Texture2D<float4>.Handle roughnessTexture;
     public Texture2D<float4>.Handle occlusionTexture;
     public Texture2D<float4>.Handle emissiveTexture;
+    public uint textureMask;
+
+    public bool hasTexture(uint bitIndex) {
+        return (textureMask & (1u << bitIndex)) != 0u;
+    }
 
     public bool passesAlphaTest(float2 uv, SamplerState linearSampler) {
         // Alpha mode 2 = mask
@@ -64,41 +64,41 @@ public struct MaterialRecord {
 
         // opacity value describes the overall opacity of a meterial
         float alpha = baseColorFactor.a * opacity;
-        if (hasTexture(baseColorTexture))
+        if (hasTexture(0u))
             alpha *= nonuniform(baseColorTexture).SampleLevel(linearSampler, uv, 0.0).a;
         return alpha >= alphaCutoff;
     }
 
     public MaterialSurface resolveSurface(float2 uv, float3 geometricNormal, float4 tangent, SamplerState linearSampler) {
         float3 baseColor = baseColorFactor.rgb;
-        if (hasTexture(baseColorTexture))
+        if (hasTexture(0u))
             baseColor *= pow(nonuniform(baseColorTexture).SampleLevel(linearSampler, uv, 0.0).rgb, 2.2);
 
         float metallic = metallicFactor;
         float roughness = roughnessFactor;
-        if (hasTexture(metallicRoughnessTexture)) {
+        if (hasTexture(2u)) {
             float4 packed = nonuniform(metallicRoughnessTexture).SampleLevel(linearSampler, uv, 0.0);
             roughness *= packed.g;
             metallic *= packed.b;
         }
-        if (hasTexture(metallicTexture))
+        if (hasTexture(3u))
             metallic *= nonuniform(metallicTexture).SampleLevel(linearSampler, uv, 0.0).r;
-        if (hasTexture(roughnessTexture))
+        if (hasTexture(4u))
             roughness *= nonuniform(roughnessTexture).SampleLevel(linearSampler, uv, 0.0).r;
 
         float3 normal = normalize(geometricNormal);
-        if (hasTexture(normalTexture)) {
+        if (hasTexture(1u)) {
             float3 sample = nonuniform(normalTexture).SampleLevel(linearSampler, uv, 0.0).xyz * 2.0 - 1.0;
             float3 basisTangent = normalize(tangent.xyz - normal * dot(normal, tangent.xyz));
             float3 bitangent = normalize(cross(normal, basisTangent)) * tangent.w;
             normal = normalize(sample.x * basisTangent + sample.y * bitangent + sample.z * normal);
         }
 
-        float occlusion = hasTexture(occlusionTexture)
+        float occlusion = hasTexture(5u)
             ? nonuniform(occlusionTexture).SampleLevel(linearSampler, uv, 0.0).r
             : 1.0;
         float3 resolvedEmissive = emissive;
-        if (hasTexture(emissiveTexture))
+        if (hasTexture(6u))
             resolvedEmissive *= pow(nonuniform(emissiveTexture).SampleLevel(linearSampler, uv, 0.0).rgb, 2.2);
 
         MaterialSurface result;

@@ -115,9 +115,17 @@ local imgui_config = {
     vulkan = true,
     vulkan_no_proto = true,
 }
+if is_plat("macosx") then
+    imgui_config.metal4 = true
+end
 add_requires("imgui master", {configs = imgui_config})
 add_requires("imgui-club")
 add_requireconfs("imgui-club.imgui", {
     override = true,
     configs = imgui_config
 })
+
+if is_plat("macosx") then
+    add_requires("metal-cpp 26")
+    add_requires("spirv-cross vulkan-sdk-1.4.350.0", {system = false})
+end
